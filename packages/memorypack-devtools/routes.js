@@ -90,44 +90,93 @@ function combinePrefix(prefix, template) {
 function constraintMatches(constraint, value) {
   switch (constraint) {
     case 'int':
-      return /^[+-]?\d+$/.test(value) && BigInt(value) >= -2147483648n && BigInt(value) <= 2147483647n;
+      return integerConstraintMatches(value, '2147483647', '2147483648');
     case 'long':
-      return /^[+-]?\d+$/.test(value) && BigInt(value) >= -9223372036854775808n && BigInt(value) <= 9223372036854775807n;
+      return integerConstraintMatches(value, '9223372036854775807', '9223372036854775808');
     case 'guid':
       return guidMatches(value);
     case 'bool':
-      return /^(true|false)$/i.test(value);
+      return /^(true|false)$/i.test(trimBooleanWhitespace(value));
     case 'alpha':
-      return /^[a-z]+$/i.test(value);
+      return alphaMatches(value);
     default:
       return false;
   }
 }
 
+function integerConstraintMatches(value, maximum, minimumMagnitude) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isNumberStyleWhitespace(value.charCodeAt(start))) start += 1;
+  while (end > start && isNumberStyleWhitespace(value.charCodeAt(end - 1))) end -= 1;
+
+  let negative = false;
+  if (value[start] === '+' || value[start] === '-') {
+    negative = value[start] === '-';
+    start += 1;
+  }
+  if (start === end) return false;
+
+  let firstNonZero = end;
+  for (let index = start; index < end; index += 1) {
+    const digit = value.charCodeAt(index);
+    if (digit < 0x30 || digit > 0x39) return false;
+    if (digit !== 0x30 && firstNonZero === end) firstNonZero = index;
+  }
+  if (firstNonZero === end) return true;
+
+  const limit = negative ? minimumMagnitude : maximum;
+  const significantLength = end - firstNonZero;
+  return significantLength < limit.length ||
+    (significantLength === limit.length && value.slice(firstNonZero, end) <= limit);
+}
+
+function isNumberStyleWhitespace(code) {
+  return (code >= 0x0009 && code <= 0x000d) || code === 0x0020;
+}
+
+function alphaMatches(value) {
+  let end = value.length;
+  if (value[end - 1] === '\n') end -= 1;
+  for (let index = 0; index < end; index += 1) {
+    const character = value.charCodeAt(index);
+    if (!((character >= 0x41 && character <= 0x5a) ||
+        (character >= 0x61 && character <= 0x7a))) return false;
+  }
+  return true;
+}
+
 function guidMatches(value) {
-  const trimmed = trimGuidWhitespace(value);
+  const trimmed = trimDotNetWhitespace(value);
   if (GUID_N_PATTERN.test(trimmed) || GUID_D_PATTERN.test(trimmed) ||
       GUID_B_PATTERN.test(trimmed) || GUID_P_PATTERN.test(trimmed)) return true;
   return guidXMatches(trimmed);
 }
 
-function isGuidWhitespace(character) {
-  const code = character.charCodeAt(0);
+function isDotNetWhitespace(code) {
   return (code >= 0x0009 && code <= 0x000d) || code === 0x0020 || code === 0x0085 || code === 0x00a0 ||
     code === 0x1680 || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 ||
     code === 0x2029 || code === 0x202f || code === 0x205f || code === 0x3000;
 }
 
-function trimGuidWhitespace(value) {
+function trimBooleanWhitespace(value) {
   let start = 0;
   let end = value.length;
-  while (start < end && isGuidWhitespace(value[start])) start += 1;
-  while (end > start && isGuidWhitespace(value[end - 1])) end -= 1;
+  while (start < end && (value.charCodeAt(start) === 0 || isDotNetWhitespace(value.charCodeAt(start)))) start += 1;
+  while (end > start && (value.charCodeAt(end - 1) === 0 || isDotNetWhitespace(value.charCodeAt(end - 1)))) end -= 1;
+  return value.slice(start, end);
+}
+
+function trimDotNetWhitespace(value) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isDotNetWhitespace(value.charCodeAt(start))) start += 1;
+  while (end > start && isDotNetWhitespace(value.charCodeAt(end - 1))) end -= 1;
   return value.slice(start, end);
 }
 
 function skipGuidWhitespace(value, cursor) {
-  while (cursor.index < value.length && isGuidWhitespace(value[cursor.index])) cursor.index += 1;
+  while (cursor.index < value.length && isDotNetWhitespace(value.charCodeAt(cursor.index))) cursor.index += 1;
   return cursor.index;
 }
 
