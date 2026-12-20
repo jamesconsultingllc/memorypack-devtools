@@ -5,6 +5,7 @@ const path = require('node:path');
 
 const MAX_PENDING_REQUESTS = 500;
 const MAX_WARNED_BUNDLE_PATHS = 500;
+const MAX_CACHED_BUNDLES = 16;
 const MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
 const REQUEST_TTL_MS = 5 * 60 * 1000;
 /** @type {Map<string, PendingRequest>} */
@@ -26,7 +27,7 @@ const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype
  * @typedef {{method: string, url: string, bundlePath: string, at: number}} PendingRequest
  * @typedef {{outcome: 'decoded', body: object} | {outcome: 'unmapped'} | {outcome: 'error', route: object, message: string}} DecodeResult
  * @typedef {{formatVersion: 1, decodeResponse: (input: {method: string, url: string, bytes: Uint8Array}) => DecodeResult | Promise<DecodeResult>}} DecoderBundle
- * @typedef {{mtimeMs: number, bundle: DecoderBundle, warnedFailures: Set<string>}} LoadedBundle
+ * @typedef {{mtimeMs: number, resolvedPath: string, bundle: DecoderBundle, warnedFailures: Set<string>}} LoadedBundle
  * @typedef {{request: {getId: () => string, getMethod: () => string, getUrl: () => string, getEnvironmentVariable: (name: string) => string | undefined}}} RequestHookContext
  * @typedef {{response: {getRequestId: () => string, getStatusCode: () => number, getHeader: (name: string) => string | undefined, getBody: () => Promise<Uint8Array | ArrayBuffer | {type: 'Buffer', data: number[]}>, setBody: (body: import('node:buffer').Buffer) => Promise<void>}}} ResponseHookContext
  */
@@ -83,40 +84,79 @@ function invalidateBundleModule(resolvedPath) {
   }
 }
 
+function removeLoadedBundle(bundlePath) {
+  const loaded = loadedBundles.get(bundlePath);
+  loadedBundles.delete(bundlePath);
+  if (loaded) invalidateBundleModule(loaded.resolvedPath);
+}
+
+function touchCacheEntry(cache, key) {
+  const value = cache.get(key);
+  cache.delete(key);
+  cache.set(key, value);
+}
+
+function cacheFailedBundle(bundlePath, mtimeMs) {
+  failedBundles.delete(bundlePath);
+  failedBundles.set(bundlePath, mtimeMs);
+  while (failedBundles.size > MAX_CACHED_BUNDLES) {
+    const oldestPath = failedBundles.keys().next().value;
+    failedBundles.delete(oldestPath);
+  }
+}
+
+function cacheLoadedBundle(bundlePath, loaded) {
+  loadedBundles.delete(bundlePath);
+  loadedBundles.set(bundlePath, loaded);
+  while (loadedBundles.size > MAX_CACHED_BUNDLES) {
+    const oldestPath = loadedBundles.keys().next().value;
+    removeLoadedBundle(oldestPath);
+  }
+}
+
 /** @param {string} bundlePath @returns {LoadedBundle | null} */
 function getBundle(bundlePath) {
   let mtimeMs;
   try {
     mtimeMs = fs.statSync(bundlePath).mtimeMs;
   } catch {
-    loadedBundles.delete(bundlePath);
+    removeLoadedBundle(bundlePath);
     failedBundles.delete(bundlePath);
     warnOnce(bundlePath, 'unavailable', 'Unable to load the configured decoder bundle.');
     return null;
   }
 
   const cached = loadedBundles.get(bundlePath);
-  if (cached && cached.mtimeMs === mtimeMs) return cached;
+  if (cached && cached.mtimeMs === mtimeMs) {
+    touchCacheEntry(loadedBundles, bundlePath);
+    return cached;
+  }
   const cachedFailure = failedBundles.get(bundlePath);
-  if (cachedFailure === mtimeMs) return null;
-  loadedBundles.delete(bundlePath);
+  if (cachedFailure === mtimeMs) {
+    touchCacheEntry(failedBundles, bundlePath);
+    return null;
+  }
+  removeLoadedBundle(bundlePath);
   failedBundles.delete(bundlePath);
 
+  let resolvedPath;
   try {
-    const resolvedPath = require.resolve(bundlePath);
+    resolvedPath = require.resolve(bundlePath);
     invalidateBundleModule(resolvedPath);
     const bundle = require(resolvedPath);
     if (!bundle || bundle.formatVersion !== 1 || typeof bundle.decodeResponse !== 'function') {
-      failedBundles.set(bundlePath, mtimeMs);
+      invalidateBundleModule(resolvedPath);
+      cacheFailedBundle(bundlePath, mtimeMs);
       warnOnce(bundlePath, mtimeMs, 'The configured decoder bundle is invalid or unsupported.');
       return null;
     }
 
-    const loaded = { mtimeMs, bundle, warnedFailures: new Set() };
-    loadedBundles.set(bundlePath, loaded);
+    const loaded = { mtimeMs, resolvedPath, bundle, warnedFailures: new Set() };
+    cacheLoadedBundle(bundlePath, loaded);
     return loaded;
   } catch {
-    failedBundles.set(bundlePath, mtimeMs);
+    if (resolvedPath) invalidateBundleModule(resolvedPath);
+    cacheFailedBundle(bundlePath, mtimeMs);
     warnOnce(bundlePath, mtimeMs, 'Unable to load the configured decoder bundle.');
     return null;
   }

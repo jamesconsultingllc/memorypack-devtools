@@ -393,6 +393,72 @@ test('uses the latest request for a saved request id and reloads a changed bundl
   }
 });
 
+test('bounds bundle caches with LRU eviction and releases evicted modules', async (t) => {
+  const directory = makeTempDirectory(t);
+  const pluginModule = require.cache[require.resolve('../main')];
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  t.after(() => { console.warn = originalWarn; });
+
+  const loadedPaths = Array.from({ length: 17 }, (_, index) => {
+    const bundlePath = path.join(directory, `loaded-${index}.cjs`);
+    fs.writeFileSync(bundlePath, `
+      module.exports = { formatVersion: 1, decodeResponse() {
+        return { outcome: 'decoded', body: { index: ${index} } };
+      } };
+    `);
+    return bundlePath;
+  });
+
+  async function decode(bundlePath, requestId) {
+    await sendRequest(makeRequest(requestId, bundlePath));
+    const response = makeResponse(requestId);
+    await sendResponse(response.response);
+    return response;
+  }
+
+  for (const [index, bundlePath] of loadedPaths.slice(0, 16).entries()) {
+    const response = await decode(bundlePath, `loaded-cache-${index}`);
+    assert.ok(response.replacement);
+  }
+  assert.ok((await decode(loadedPaths[0], 'loaded-cache-touch')).replacement);
+  assert.ok((await decode(loadedPaths[16], 'loaded-cache-overflow')).replacement);
+
+  const resolvedPaths = loadedPaths.map((bundlePath) => require.resolve(bundlePath));
+  assert.ok(pluginModule.children.some((child) => child.filename === resolvedPaths[0]));
+  assert.ok(!pluginModule.children.some((child) => child.filename === resolvedPaths[1]));
+  assert.ok(pluginModule.children.some((child) => child.filename === resolvedPaths[16]));
+  assert.equal(
+    pluginModule.children.filter((child) => resolvedPaths.includes(child.filename)).length,
+    16,
+  );
+  assert.equal(require.cache[resolvedPaths[1]], undefined);
+
+  globalThis.__memorypackFailedEvictionCount = 0;
+  t.after(() => { delete globalThis.__memorypackFailedEvictionCount; });
+  const failedPaths = Array.from({ length: 17 }, (_, index) => {
+    const bundlePath = path.join(directory, `failed-${index}.cjs`);
+    fs.writeFileSync(bundlePath, `
+      globalThis.__memorypackFailedEvictionCount += 1;
+      module.exports = { formatVersion: 99 };
+    `);
+    return bundlePath;
+  });
+
+  for (const [index, bundlePath] of failedPaths.slice(0, 16).entries()) {
+    assert.equal((await decode(bundlePath, `failed-cache-${index}`)).replacement, undefined);
+  }
+  assert.equal((await decode(failedPaths[0], 'failed-cache-touch')).replacement, undefined);
+  assert.equal((await decode(failedPaths[16], 'failed-cache-overflow')).replacement, undefined);
+  assert.equal(globalThis.__memorypackFailedEvictionCount, 17);
+  assert.equal((await decode(failedPaths[0], 'failed-cache-retained')).replacement, undefined);
+  assert.equal(globalThis.__memorypackFailedEvictionCount, 17);
+  assert.equal((await decode(failedPaths[1], 'failed-cache-evicted')).replacement, undefined);
+  assert.equal(globalThis.__memorypackFailedEvictionCount, 18);
+  assert.equal(warnings.length, 17);
+});
+
 test('does not reuse a stale cached bundle after a failed load and mtime reversion', async (t) => {
   const directory = makeTempDirectory(t);
   const warnings = [];

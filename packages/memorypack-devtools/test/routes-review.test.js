@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { performance } = require('node:perf_hooks');
 const { compileRoutes, decodeUrlPath, matchCompiledRoute } = require('../routes');
 
 function route(method, template) {
@@ -77,6 +78,45 @@ test('rejects same-method optional route collisions but permits different method
   assert.doesNotThrow(() => compileRoutes({
     routes: [route('GET', 'widgets/{id:int?}'), route('GET', 'widgets/{name:alpha}')],
   }));
+});
+
+test('allows routes with overlapping-looking but disjoint path patterns', () => {
+  const routePairs = [
+    [route('GET', 'items/{id:guid}'), route('GET', 'items/{id:int}/details')],
+    [route('GET', '{x:alpha}'), route('GET', '{x:int}')],
+    [route('GET', 'items/{id:guid?}'), route('GET', 'items/{b:bool}')],
+  ];
+
+  for (const routes of routePairs) {
+    assert.doesNotThrow(() => compileRoutes({ routes }));
+  }
+});
+
+test('rejects leading and repeated trailing empty path segments', () => {
+  const compiled = compileRoutes({ routes: [route('GET', 'widgets')] });
+
+  assert.equal(matchCompiledRoute(compiled, 'GET', '//widgets'), null);
+  assert.equal(matchCompiledRoute(compiled, 'GET', '/widgets//'), null);
+  assert.equal(matchCompiledRoute(compiled, 'GET', 'localhost:5000/widgets').route.template, 'widgets');
+  assert.equal(matchCompiledRoute(compiled, 'GET', '/widgets/').route.template, 'widgets');
+  assert.equal(decodeUrlPath('/a//../b'), null);
+  assert.doesNotThrow(() => compileRoutes({
+    routePrefix: 'api//',
+    routes: [route('GET', 'widgets//')],
+  }));
+});
+
+test('matches long untrusted paths in linear time', () => {
+  const compiled = compileRoutes({ routes: [route('GET', 'widgets/{id:guid}')] });
+  const longGuidSegment = `/widgets/${'a'.repeat(1_000_000)}`;
+  let started = performance.now();
+  assert.equal(matchCompiledRoute(compiled, 'GET', longGuidSegment), null);
+  assert.ok(performance.now() - started < 500, 'long GUID segment should match in under 500 ms');
+
+  const manySegments = `/widgets/${Array(500_000).fill('x').join('/')}`;
+  started = performance.now();
+  assert.equal(matchCompiledRoute(compiled, 'GET', manySegments), null);
+  assert.ok(performance.now() - started < 500, '500,000 path segments should match in under 500 ms');
 });
 
 test('preserves deterministic literal and constrained precedence for optional routes', () => {

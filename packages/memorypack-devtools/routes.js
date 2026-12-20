@@ -20,11 +20,15 @@ function splitTemplate(template, label) {
   return segments;
 }
 
-function trimSlashes(path) {
+function trimSlashes(path, trimRepeatedTrailing = true) {
   let start = 0;
   let end = path.length;
   while (start < end && path[start] === '/') start += 1;
-  while (end > start && path[end - 1] === '/') end -= 1;
+  if (trimRepeatedTrailing) {
+    while (end > start && path[end - 1] === '/') end -= 1;
+  } else if (end > start && path[end - 1] === '/') {
+    end -= 1;
+  }
   return path.slice(start, end);
 }
 
@@ -372,8 +376,9 @@ function isDotDotSegment(segment) {
 
 function normalizePathSegments(pathname) {
   if (pathname.startsWith('//')) return null;
-  const segments = trimSlashes(pathname).split('/');
+  const segments = trimSlashes(pathname, false).split('/');
   if (segments.length === 1 && !segments[0]) return [];
+  if (segments.some((segment) => segment === '')) return null;
   const normalized = [];
   try {
     for (const segment of segments) {
