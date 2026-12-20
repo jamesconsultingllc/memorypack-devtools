@@ -64,8 +64,14 @@ function defineValue(target, key, value) {
 function mapToJsonSafe(value, warnings, active, path) {
   const entries = Array.from(value.entries());
   const keysAreSimple = entries.every(([key]) => typeof key === 'string' || typeof key === 'number');
+  if (!keysAreSimple) {
+    return entries.map(([key, item], index) => [
+      toJsonSafe(key, warnings, active, `${path}[${index}][0]`),
+      toJsonSafe(item, warnings, active, `${path}[${index}][1]`),
+    ]);
+  }
   const names = entries.map(([key]) => String(key));
-  if (keysAreSimple && new Set(names).size === names.length) {
+  if (new Set(names).size === names.length) {
     const result = {};
     entries.forEach(([, item], index) => {
       defineValue(result, names[index], toJsonSafe(item, warnings, active, `${path}.${names[index]}`));

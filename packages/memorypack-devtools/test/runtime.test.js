@@ -35,6 +35,29 @@ test('matches ASP.NET templates with prefix, constraints, optional and catch-all
   assert.deepEqual(matchCompiledRoute(compiled, 'GET', '/API/files/a%20b/c').params, { path: 'a b/c' });
 });
 
+test('matches all Guid.TryParse formats case-insensitively and rejects near-misses', () => {
+  const compiled = compileRoutes({
+    routes: [{ method: 'GET', template: 'guid/{value:guid}', type: 'WidgetDto', shape: 'single' }],
+  });
+  const values = [
+    ['3F2B8C1E5A7D4E2F9B106C4D8E2A1F00', true],
+    ['3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00', true],
+    ['{3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00}', true],
+    ['(3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00)', true],
+    ['{0x3f2b8c1e,0x5a7d,0x4e2f,{0x9b,0x10,0x6c,0x4d,0x8e,0x2a,0x1f,0x00}}', true],
+    ['3f2b8c1e5a7d4e2f9b106c4d8e2a1f0', false],
+    ['3f2b8c1e-5a7d-4e2f-9b1-6c4d8e2a1f00', false],
+    ['{3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00', false],
+    ['(3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00}', false],
+    ['{0x3f2b8c1,0x5a7d,0x4e2f,{0x9b,0x10,0x6c,0x4d,0x8e,0x2a,0x1f,0x00}}', false],
+    ['{0x3f2b8c1e,0x5a7d,0x4e2f,{0x9b,0x10,0x6c,0x4d,0x8e,0x2a,0x1f}}', false],
+  ];
+
+  for (const [value, shouldMatch] of values) {
+    assert.equal(Boolean(matchCompiledRoute(compiled, 'GET', `/guid/${value}`)), shouldMatch, value);
+  }
+});
+
 test('accepts and rejects each supported constraint, and refuses empty path segments', () => {
   const compiled = compileRoutes({
     routes: [
@@ -247,6 +270,20 @@ test('converts special values safely, including dangerous map keys and cycles', 
   assert.equal(Object.hasOwn(simpleMap, '__proto__'), true);
   assert.equal(simpleMap.__proto__, 1);
   assert.equal(simpleMap['4'], 2);
+});
+
+test('preserves object Map keys without stringifying them', () => {
+  const nullPrototypeKey = Object.create(null);
+  const nonCallableToStringKey = { toString: 1 };
+  const safe = toJsonSafe(new Map([
+    [nullPrototypeKey, 'null prototype'],
+    [nonCallableToStringKey, 'non-callable toString'],
+  ]), []);
+
+  assert.deepEqual(safe, [
+    [{}, 'null prototype'],
+    [{ toString: 1 }, 'non-callable toString'],
+  ]);
 });
 
 test('uses the prototype constructor when an instance shadows it', () => {

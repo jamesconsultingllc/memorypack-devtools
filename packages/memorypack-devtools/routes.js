@@ -3,6 +3,7 @@
 const SUPPORTED_CONSTRAINTS = new Set(['int', 'long', 'guid', 'bool', 'alpha']);
 const METHOD_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const PARAMETER_PATTERN = /^\{(\*)?([A-Za-z_][A-Za-z0-9_]*)(?::([A-Za-z][A-Za-z0-9]*))?(\?)?\}$/;
+const GUID_PATTERN = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}|\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)|\{0x[0-9a-f]{8},0x[0-9a-f]{4},0x[0-9a-f]{4},\{0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2}\}\})$/i;
 
 function splitTemplate(template, label) {
   if (typeof template !== 'string') throw new TypeError(`${label} must be a string.`);
@@ -85,7 +86,7 @@ function constraintMatches(constraint, value) {
     case 'long':
       return /^[+-]?\d+$/.test(value) && BigInt(value) >= -9223372036854775808n && BigInt(value) <= 9223372036854775807n;
     case 'guid':
-      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+      return GUID_PATTERN.test(value);
     case 'bool':
       return /^(true|false)$/i.test(value);
     case 'alpha':
