@@ -46,6 +46,7 @@ The `decoded`, `raw` and `meta` contents are produced by the configured bundle; 
 ## Limitations
 
 - Only 2xx responses with the `application/x-memorypack` media type and a non-empty body are considered.
+- Responses larger than 16 MiB are left untouched.
 - A route must be present in the bundle; the plugin never guesses a type from response bytes.
 - The bundle must be a CommonJS file with `formatVersion: 1` and a `decodeResponse` function. It must include its codecs and runtime; this plugin has no runtime dependencies.
 - Each saved request's most recent send is correlated with its response. Pending requests expire after five minutes and are limited to 500 entries.

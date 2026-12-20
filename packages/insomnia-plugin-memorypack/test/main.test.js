@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const plugin = require('../main');
 
@@ -123,6 +124,108 @@ test('passes a fresh byte copy to the decoder', async (t) => {
   assert.deepEqual(JSON.parse(response.replacement.toString()), { decoded: true });
 });
 
+test('successful decoding is silent on the console', async (t) => {
+  const directory = makeTempDirectory(t);
+  const bundlePath = writeBundle(directory);
+  const calls = [];
+  const originals = new Map();
+  for (const method of ['debug', 'info', 'log', 'warn', 'error']) {
+    originals.set(method, console[method]);
+    console[method] = (...args) => calls.push([method, ...args]);
+  }
+  t.after(() => {
+    for (const [method, original] of originals) console[method] = original;
+  });
+
+  await sendRequest(makeRequest('silent-success', bundlePath));
+  const response = makeResponse('silent-success');
+  await sendResponse(response.response);
+
+  assert.ok(response.replacement);
+  assert.deepEqual(calls, []);
+});
+
+test('accepts cross-realm ArrayBuffers and Uint8Arrays but rejects other typed arrays', async (t) => {
+  const directory = makeTempDirectory(t);
+  const bundlePath = writeBundle(directory);
+  const foreign = vm.runInNewContext(`({
+    arrayBuffer: Uint8Array.from([6, 7]).buffer,
+    uint8array: Uint8Array.from([8, 9]),
+    uint16array: Uint16Array.from([10, 11]),
+  })`);
+
+  for (const [index, body] of [foreign.arrayBuffer, foreign.uint8array].entries()) {
+    const requestId = `cross-realm-${index}`;
+    await sendRequest(makeRequest(requestId, bundlePath));
+    const response = makeResponse(requestId, { body });
+    await sendResponse(response.response);
+    assert.deepEqual(
+      JSON.parse(response.replacement.toString()).bytes,
+      index === 0 ? [6, 7] : [8, 9],
+    );
+  }
+
+  await sendRequest(makeRequest('unsupported-typed-array', bundlePath));
+  const unsupported = makeResponse('unsupported-typed-array', { body: foreign.uint16array });
+  await sendResponse(unsupported.response);
+  assert.equal(unsupported.replacement, undefined);
+});
+
+test('rejects bodies over 16 MiB without decoding, allows exactly 16 MiB, and warns once', async (t) => {
+  const directory = makeTempDirectory(t);
+  const bundlePath = writeBundle(directory, `
+    globalThis.__memorypackSizeDecodeCount = (globalThis.__memorypackSizeDecodeCount || 0) + 1;
+    module.exports = { formatVersion: 1, decodeResponse({ bytes }) {
+      return { outcome: 'decoded', body: { byteLength: bytes.byteLength } };
+    } };
+  `);
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  t.after(() => {
+    console.warn = originalWarn;
+    delete globalThis.__memorypackSizeDecodeCount;
+  });
+
+  const maxBytes = 16 * 1024 * 1024;
+  await sendRequest(makeRequest('max-size', bundlePath));
+  const exactSize = makeResponse('max-size', { body: new Uint8Array(maxBytes).buffer });
+  await sendResponse(exactSize.response);
+  assert.deepEqual(JSON.parse(exactSize.replacement.toString()), { byteLength: maxBytes });
+
+  const oversizedBytes = new Uint8Array(maxBytes + 1);
+  const oversizedArrayBuffer = new Uint8Array(maxBytes + 1).buffer;
+  const oversizedBodies = [
+    oversizedBytes,
+    oversizedArrayBuffer,
+    { type: 'Buffer', data: new Array(maxBytes + 1) },
+  ];
+  const NativeUint8Array = globalThis.Uint8Array;
+  let oversizedCopies = 0;
+  globalThis.Uint8Array = new Proxy(NativeUint8Array, {
+    construct(target, args, newTarget) {
+      if (args[0] === oversizedBytes || args[0] === oversizedArrayBuffer) oversizedCopies += 1;
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  try {
+    for (const [index, body] of oversizedBodies.entries()) {
+      const requestId = `oversized-${index}`;
+      await sendRequest(makeRequest(requestId, bundlePath, 'GET', '/private?token=hidden'));
+      const response = makeResponse(requestId, { body });
+      await sendResponse(response.response);
+      assert.equal(response.replacement, undefined);
+    }
+  } finally {
+    globalThis.Uint8Array = NativeUint8Array;
+  }
+
+  assert.equal(oversizedCopies, 0);
+  assert.equal(globalThis.__memorypackSizeDecodeCount, 1);
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(warnings[0], /private|token|bundle\.cjs/);
+});
+
 test('leaves responses unchanged when no bundle is configured or a response is ineligible', async (t) => {
   const directory = makeTempDirectory(t);
   const bundlePath = writeBundle(directory);
@@ -204,6 +307,23 @@ test('does not replace unmapped or failed decodes and contains bundle failures i
   assert.equal(missingResponse.replacement, undefined);
   assert.equal(warnings.length, 4);
   assert.doesNotMatch(warnings.join('\n'), /invalid\.cjs|missing\.cjs|private|query/);
+});
+
+test('rejects a version 1 bundle without decodeResponse', async (t) => {
+  const directory = makeTempDirectory(t);
+  const bundlePath = writeBundle(directory, 'module.exports = { formatVersion: 1 };');
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  t.after(() => { console.warn = originalWarn; });
+
+  await sendRequest(makeRequest('missing-decoder-method', bundlePath));
+  const response = makeResponse('missing-decoder-method');
+  await sendResponse(response.response);
+
+  assert.equal(response.replacement, undefined);
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(warnings[0], /bundle\.cjs/);
 });
 
 test('awaits rejected decoder promises without leaking rejection, URL, or body details', async (t) => {
@@ -306,6 +426,45 @@ test('does not reuse a stale cached bundle after a failed load and mtime reversi
   assert.deepEqual(JSON.parse(reverted.replacement.toString()), { version: 3 });
   assert.equal(warnings.length, 1);
   assert.doesNotMatch(warnings[0], /bundle\.cjs/);
+});
+
+test('caches failed bundle loads by path and mtime, then reloads after a change', async (t) => {
+  const directory = makeTempDirectory(t);
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  t.after(() => { console.warn = originalWarn; });
+  const bundlePath = writeBundle(directory, `
+    globalThis.__memorypackFailedLoadCount = (globalThis.__memorypackFailedLoadCount || 0) + 1;
+    throw new Error('private load failure detail');
+  `);
+  t.after(() => { delete globalThis.__memorypackFailedLoadCount; });
+
+  for (const requestId of ['failed-cache-1', 'failed-cache-2']) {
+    await sendRequest(makeRequest(requestId, bundlePath));
+    const response = makeResponse(requestId);
+    await sendResponse(response.response);
+    assert.equal(response.replacement, undefined);
+  }
+  assert.equal(globalThis.__memorypackFailedLoadCount, 1);
+
+  const before = fs.statSync(bundlePath).mtime;
+  fs.writeFileSync(bundlePath, `
+    globalThis.__memorypackFailedLoadCount = (globalThis.__memorypackFailedLoadCount || 0) + 1;
+    module.exports = { formatVersion: 1, decodeResponse() {
+      return { outcome: 'decoded', body: { reloaded: true } };
+    } };
+  `);
+  const changed = new Date(Math.max(Date.now() + 5000, before.getTime() + 5000));
+  fs.utimesSync(bundlePath, changed, changed);
+
+  await sendRequest(makeRequest('failed-cache-reloaded', bundlePath));
+  const reloaded = makeResponse('failed-cache-reloaded');
+  await sendResponse(reloaded.response);
+  assert.deepEqual(JSON.parse(reloaded.replacement.toString()), { reloaded: true });
+  assert.equal(globalThis.__memorypackFailedLoadCount, 2);
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(warnings[0], /private|bundle\.cjs/);
 });
 
 test('expires pending requests and evicts the oldest entry above the cap', async (t) => {

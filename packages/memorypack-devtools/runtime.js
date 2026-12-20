@@ -52,6 +52,73 @@ function safeErrorText(error, fallback) {
   }
 }
 
+function defineValue(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function mapToJsonSafe(value, warnings, active, path) {
+  const entries = Array.from(value.entries());
+  const keysAreSimple = entries.every(([key]) => typeof key === 'string' || typeof key === 'number');
+  const names = entries.map(([key]) => String(key));
+  if (keysAreSimple && new Set(names).size === names.length) {
+    const result = {};
+    entries.forEach(([, item], index) => {
+      defineValue(result, names[index], toJsonSafe(item, warnings, active, `${path}.${names[index]}`));
+    });
+    return result;
+  }
+  return entries.map(([key, item], index) => [
+    toJsonSafe(key, warnings, active, `${path}[${index}][0]`),
+    toJsonSafe(item, warnings, active, `${path}[${index}][1]`),
+  ]);
+}
+
+function objectToJsonSafe(value, warnings, active, path) {
+  let prototype;
+  try {
+    prototype = Object.getPrototypeOf(value);
+  } catch {
+    prototype = Object.prototype;
+  }
+  const isClassInstance = prototype !== null && prototype !== Object.prototype;
+  const result = {};
+  if (isClassInstance) {
+    let constructorName;
+    try {
+      constructorName = prototype?.constructor?.name;
+    } catch {
+      // Some objects have a throwing constructor accessor on their prototype.
+    }
+    defineValue(result, '$type', typeof constructorName === 'string' && constructorName ? constructorName : 'Object');
+  }
+  for (const key of Object.keys(value)) {
+    if (isClassInstance && key === '$type') continue;
+    try {
+      defineValue(result, key, toJsonSafe(value[key], warnings, active, `${path}.${key}`));
+    } catch {
+      defineValue(result, key, null);
+      warnings.push(`Unreadable value at ${path}.${key} was converted to null.`);
+    }
+  }
+  return result;
+}
+
+function collectionToJsonSafe(value, warnings, active, path) {
+  if (value instanceof Set) {
+    return Array.from(value, (item, index) => toJsonSafe(item, warnings, active, `${path}[${index}]`));
+  }
+  if (value instanceof Map) return mapToJsonSafe(value, warnings, active, path);
+  if (Array.isArray(value)) {
+    return value.map((item, index) => toJsonSafe(item, warnings, active, `${path}[${index}]`));
+  }
+  return objectToJsonSafe(value, warnings, active, path);
+}
+
 /**
  * Convert generated codec values into JSON-safe values, collecting conversion warnings.
  * @param {*} value Value returned by a generated MemoryPack codec.
@@ -85,71 +152,7 @@ function toJsonSafe(value, warnings, active = new WeakSet(), path = '$') {
   }
   active.add(value);
 
-  let result;
-  if (value instanceof Set) {
-    result = Array.from(value, (item, index) => toJsonSafe(item, warnings, active, `${path}[${index}]`));
-  } else if (value instanceof Map) {
-    const entries = Array.from(value.entries());
-    const keysAreSimple = entries.every(([key]) => typeof key === 'string' ||
-      typeof key === 'number');
-    const names = entries.map(([key]) => String(key));
-    const uniqueNames = new Set(names).size === names.length;
-    if (keysAreSimple && uniqueNames) {
-      result = {};
-      entries.forEach(([key, item], index) => {
-        Object.defineProperty(result, names[index], {
-          value: toJsonSafe(item, warnings, active, `${path}.${names[index]}`),
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      });
-    } else {
-      result = entries.map(([key, item], index) => [
-        toJsonSafe(key, warnings, active, `${path}[${index}][0]`),
-        toJsonSafe(item, warnings, active, `${path}[${index}][1]`),
-      ]);
-    }
-  } else if (Array.isArray(value)) {
-    result = value.map((item, index) => toJsonSafe(item, warnings, active, `${path}[${index}]`));
-  } else {
-    let prototype;
-    try {
-      prototype = Object.getPrototypeOf(value);
-    } catch {
-      prototype = Object.prototype;
-    }
-    const isClassInstance = prototype !== null && prototype !== Object.prototype;
-    result = {};
-    if (isClassInstance) {
-      const constructorName = value.constructor && value.constructor.name;
-      Object.defineProperty(result, '$type', {
-        value: typeof constructorName === 'string' && constructorName ? constructorName : 'Object',
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    for (const key of Object.keys(value)) {
-      if (isClassInstance && key === '$type') continue;
-      try {
-        Object.defineProperty(result, key, {
-          value: toJsonSafe(value[key], warnings, active, `${path}.${key}`),
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      } catch {
-        Object.defineProperty(result, key, {
-          value: null,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-        warnings.push(`Unreadable value at ${path}.${key} was converted to null.`);
-      }
-    }
-  }
+  const result = collectionToJsonSafe(value, warnings, active, path);
   active.delete(value);
   return result;
 }

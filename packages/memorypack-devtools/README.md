@@ -44,7 +44,10 @@ Create a JSON route map using ASP.NET route-template syntax:
 }
 ```
 
-`routePrefix` is optional and is used only while matching. Supported parameter constraints are `int`, `long`, `guid`, `bool`, and `alpha`. Optional parameters must be trailing segments; `{*path}` is supported as a final catch-all. Unsupported constraints and duplicate method/templates (parameter names ignored) are rejected. Routes are matched case-insensitively on decoded URL path segments, with trailing slashes ignored. When more than one route matches, routes with more literal segments win, then routes with more constrained segments; ties keep the route declaration order.
+`routePrefix` is optional and is used only while matching. Supported parameter constraints are `int`, `long`, `guid`, `bool`, and `alpha`. Optional parameters must be trailing segments; `{*path}` is supported as a final catch-all. Unsupported constraints, duplicate method/templates (parameter names ignored), and equally specific routes made ambiguous by optional segments are rejected. Routes are matched case-insensitively on decoded URL path segments, with trailing slashes ignored. When more than one route matches, routes with more literal segments win, then routes with more constrained segments; other ties keep the route declaration order.
+
+Use a leading `/` for path-only URLs. URLs without a leading `/` are treated as
+having a host, even when the scheme is omitted.
 
 ## Build
 

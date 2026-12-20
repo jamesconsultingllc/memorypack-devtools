@@ -48,6 +48,40 @@ test('rejects codec files without the correct exported static decoder', (t) => {
   assert.match(result.stderr, /must declare static deserialize/);
 });
 
+test('reports clear build errors for ambiguous routes, invalid schemas, and invalid codecs', (t) => {
+  const directory = makeTempDirectory(t);
+  const codecs = path.join(directory, 'codecs');
+  fs.mkdirSync(codecs);
+  const routes = path.join(directory, 'routes.json');
+  const output = path.join(directory, 'bundle.cjs');
+  const runBuild = (configuration) => {
+    fs.writeFileSync(routes, JSON.stringify(configuration));
+    return runCli(['build', '--codecs', codecs, '--routes', routes, '--out', output]);
+  };
+  const route = { method: 'GET', template: 'items', type: 'Widget', shape: 'single' };
+
+  const ambiguous = runBuild({ routes: [route, { ...route }] });
+  assert.notEqual(ambiguous.status, 0);
+  assert.match(ambiguous.stderr, /memorypack-devtools: Ambiguous route: GET items\./);
+
+  const invalidSchema = runBuild({ routes: [{ ...route, shape: 'many' }] });
+  assert.notEqual(invalidSchema.status, 0);
+  assert.match(invalidSchema.stderr, /memorypack-devtools: Route at index 0 shape must be "single" or "array"\./);
+
+  const missingCodec = runBuild({ routes: [route] });
+  assert.notEqual(missingCodec.status, 0);
+  assert.match(missingCodec.stderr, /memorypack-devtools: Codec file not found for type "Widget":/);
+
+  fs.writeFileSync(path.join(codecs, 'Widget.ts'), `
+    export class Widget {
+      static deserialize(_bytes: ArrayBuffer): Widget { return new Widget(); }
+    }
+  `);
+  const missingArrayDecoder = runBuild({ routes: [{ ...route, shape: 'array' }] });
+  assert.notEqual(missingArrayDecoder.status, 0);
+  assert.match(missingArrayDecoder.stderr, /memorypack-devtools: .*must declare static deserializeArray\(\) for shape "array"\./);
+});
+
 test('requires implemented direct static decoders at build time without executing codec code', async () => {
   const directory = path.join(packageRoot, 'in-memory-codecs');
   const sourcePath = path.join(directory, 'Nested.ts');

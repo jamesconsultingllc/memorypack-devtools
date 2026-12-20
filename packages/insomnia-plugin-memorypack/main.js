@@ -5,13 +5,22 @@ const path = require('node:path');
 
 const MAX_PENDING_REQUESTS = 500;
 const MAX_WARNED_BUNDLE_PATHS = 500;
+const MAX_RESPONSE_BODY_BYTES = 16 * 1024 * 1024;
 const REQUEST_TTL_MS = 5 * 60 * 1000;
 /** @type {Map<string, PendingRequest>} */
 const pendingRequests = new Map();
 /** @type {Map<string, LoadedBundle>} */
 const loadedBundles = new Map();
+/** @type {Map<string, number>} */
+const failedBundles = new Map();
 /** @type {Map<string, {mtimeMs: number | string, reasons: Set<string>}>} */
 const failedBundleWarnings = new Map();
+/** @type {Set<string>} */
+const oversizedBodyWarnings = new Set();
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag).get;
+const typedArrayByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength').get;
 
 /**
  * @typedef {{method: string, url: string, bundlePath: string, at: number}} PendingRequest
@@ -74,19 +83,24 @@ function getBundle(bundlePath) {
     mtimeMs = fs.statSync(bundlePath).mtimeMs;
   } catch {
     loadedBundles.delete(bundlePath);
+    failedBundles.delete(bundlePath);
     warnOnce(bundlePath, 'unavailable', 'Unable to load the configured decoder bundle.');
     return null;
   }
 
   const cached = loadedBundles.get(bundlePath);
   if (cached && cached.mtimeMs === mtimeMs) return cached;
+  const cachedFailure = failedBundles.get(bundlePath);
+  if (cachedFailure === mtimeMs) return null;
   loadedBundles.delete(bundlePath);
+  failedBundles.delete(bundlePath);
 
   try {
     const resolvedPath = require.resolve(bundlePath);
     delete require.cache[resolvedPath];
     const bundle = require(resolvedPath);
     if (!bundle || bundle.formatVersion !== 1 || typeof bundle.decodeResponse !== 'function') {
+      failedBundles.set(bundlePath, mtimeMs);
       warnOnce(bundlePath, mtimeMs, 'The configured decoder bundle is invalid or unsupported.');
       return null;
     }
@@ -95,21 +109,64 @@ function getBundle(bundlePath) {
     loadedBundles.set(bundlePath, loaded);
     return loaded;
   } catch {
+    failedBundles.set(bundlePath, mtimeMs);
     warnOnce(bundlePath, mtimeMs, 'Unable to load the configured decoder bundle.');
     return null;
   }
 }
 
-/** @param {unknown} body @returns {Uint8Array | null} */
-function normalizeBytes(body) {
-  if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
-  if (body instanceof Uint8Array) return new Uint8Array(body);
+/**
+ * Inspect supported body formats without copying their contents.
+ * @param {unknown} body
+ * @returns {{kind: 'arraybuffer' | 'uint8array', byteLength: number} | {kind: 'buffer-json', byteLength: number, data: number[]} | null}
+ */
+function inspectBody(body) {
+  if (body === null || (typeof body !== 'object' && typeof body !== 'function')) return null;
 
-  if (body && body.type === 'Buffer' && Array.isArray(body.data)) {
-    return new Uint8Array(Buffer.from(body.data));
+  try {
+    return { kind: 'arraybuffer', byteLength: arrayBufferByteLength.call(body) };
+  } catch {
+    // Not an ArrayBuffer (including objects that only imitate its tag).
+  }
+
+  if (ArrayBuffer.isView(body)) {
+    try {
+      if (typedArrayTag.call(body) === 'Uint8Array') {
+        return { kind: 'uint8array', byteLength: typedArrayByteLength.call(body) };
+      }
+    } catch {
+      // Ignore detached or otherwise invalid views.
+    }
+    return null;
+  }
+
+  if (body.type === 'Buffer' && Array.isArray(body.data)) {
+    return { kind: 'buffer-json', byteLength: body.data.length, data: body.data };
   }
 
   return null;
+}
+
+/** @param {unknown} body @param {ReturnType<typeof inspectBody>} inspected @returns {Uint8Array | null} */
+function normalizeBytes(body, inspected) {
+  if (!inspected) return null;
+  if (inspected.kind === 'arraybuffer') return new Uint8Array(body).slice();
+  if (inspected.kind === 'uint8array') return new Uint8Array(body);
+  return Uint8Array.from(inspected.data);
+}
+
+/** @param {string} bundlePath */
+function warnOversizedBodyOnce(bundlePath) {
+  if (oversizedBodyWarnings.has(bundlePath)) return;
+  oversizedBodyWarnings.add(bundlePath);
+  while (oversizedBodyWarnings.size > MAX_WARNED_BUNDLE_PATHS) {
+    oversizedBodyWarnings.delete(oversizedBodyWarnings.values().next().value);
+  }
+  try {
+    console.warn('[insomnia-plugin-memorypack] Response body exceeds the 16 MiB decoding limit.');
+  } catch {
+    // Logging must not interfere with the host hook.
+  }
 }
 
 /** @param {ResponseHookContext['response']} response @returns {string} */
@@ -165,7 +222,13 @@ module.exports.responseHooks = [
       if (!Number.isInteger(status) || status < 200 || status >= 300) return;
       if (getContentType(response) !== 'application/x-memorypack') return;
 
-      const bytes = normalizeBytes(await response.getBody());
+      const body = await response.getBody();
+      const inspected = inspectBody(body);
+      if (inspected && inspected.byteLength > MAX_RESPONSE_BODY_BYTES) {
+        warnOversizedBodyOnce(entry.bundlePath);
+        return;
+      }
+      const bytes = normalizeBytes(body, inspected);
       if (!bytes || bytes.byteLength === 0) return;
 
       const loaded = getBundle(entry.bundlePath);

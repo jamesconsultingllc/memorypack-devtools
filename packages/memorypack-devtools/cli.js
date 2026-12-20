@@ -38,86 +38,96 @@ function parseArgs(args) {
   return parsed;
 }
 
+function maskRange(chars, source, start, end, preserveNewlines = false) {
+  for (let offset = start; offset < Math.min(end, source.length); offset += 1) {
+    if (!preserveNewlines || (source[offset] !== '\n' && source[offset] !== '\r')) chars[offset] = ' ';
+  }
+}
+
+function maskComment(source, chars, index) {
+  if (source[index] !== '/' || (source[index + 1] !== '/' && source[index + 1] !== '*')) return null;
+  const start = index;
+  if (source[index + 1] === '/') {
+    while (index < source.length && source[index] !== '\n') index += 1;
+    maskRange(chars, source, start, index);
+    return index;
+  }
+  index += 2;
+  while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) index += 1;
+  index = Math.min(source.length, index + 2);
+  maskRange(chars, source, start, index, true);
+  return index;
+}
+
+function isRegexContext(source, chars, index) {
+  let previous = index - 1;
+  while (previous >= 0 && /\s/.test(chars[previous])) previous -= 1;
+  let wordStart = previous;
+  while (wordStart >= 0 && /[A-Za-z0-9_$]/.test(chars[wordStart])) wordStart -= 1;
+  const word = source.slice(wordStart + 1, previous + 1);
+  const postfix = previous > 0 &&
+    (chars[previous] === '+' || chars[previous] === '-') &&
+    chars[previous - 1] === chars[previous];
+  return !postfix && (previous < 0 ||
+    /^(?:return|throw|case|delete|void|typeof|instanceof|in|of|yield|await)$/.test(word) ||
+    /[=([{,:;?!+*%&|^~<>-]/.test(chars[previous]));
+}
+
+function findRegexLiteralEnd(source, index) {
+  let inCharacterClass = false;
+  while (index < source.length && source[index] !== '\n' && source[index] !== '\r') {
+    if (source[index] === '\\') {
+      index += 2;
+      continue;
+    }
+    if (source[index] === '[') inCharacterClass = true;
+    else if (source[index] === ']') inCharacterClass = false;
+    else if (source[index] === '/' && !inCharacterClass) {
+      index += 1;
+      while (/[A-Za-z]/.test(source[index] || '')) index += 1;
+      break;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+function maskRegexLiteral(source, chars, index) {
+  if (source[index] !== '/' || !isRegexContext(source, chars, index)) return null;
+  const end = findRegexLiteralEnd(source, index + 1);
+  maskRange(chars, source, index, end);
+  return end;
+}
+
+function maskString(source, chars, index) {
+  const quote = source[index];
+  if (quote !== '\'' && quote !== '"' && quote !== '`') return null;
+  const start = index++;
+  while (index < source.length) {
+    if (source[index] === '\\') {
+      index += 2;
+      continue;
+    }
+    if (source[index++] === quote) break;
+  }
+  maskRange(chars, source, start, index, true);
+  return index;
+}
+
 function maskCommentsAndStrings(source) {
   const chars = source.split('');
   let index = 0;
   while (index < source.length) {
-    const current = source[index];
-    const next = source[index + 1];
-    if (current === '/' && next === '/') {
-      const start = index;
-      while (index < source.length && source[index] !== '\n') index += 1;
-      for (let offset = start; offset < index; offset += 1) chars[offset] = ' ';
-      continue;
-    }
-    if (current === '/' && next === '*') {
-      const start = index;
-      index += 2;
-      while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) index += 1;
-      index = Math.min(source.length, index + 2);
-      for (let offset = start; offset < index; offset += 1) {
-        if (source[offset] !== '\n' && source[offset] !== '\r') chars[offset] = ' ';
-      }
-      continue;
-    }
-    if (current === '/') {
-      let previous = index - 1;
-      while (previous >= 0 && /\s/.test(chars[previous])) previous -= 1;
-      let wordStart = previous;
-      while (wordStart >= 0 && /[A-Za-z0-9_$]/.test(chars[wordStart])) wordStart -= 1;
-      const word = source.slice(wordStart + 1, previous + 1);
-      const postfix = previous > 0 &&
-        (chars[previous] === '+' || chars[previous] === '-') &&
-        chars[previous - 1] === chars[previous];
-      const regexContext = !postfix && (previous < 0 ||
-        /^(?:return|throw|case|delete|void|typeof|instanceof|in|of|yield|await)$/.test(word) ||
-        /[=([{,:;?!+*%&|^~<>-]/.test(chars[previous]));
-      if (regexContext) {
-        const start = index++;
-        let inCharacterClass = false;
-        while (index < source.length && source[index] !== '\n' && source[index] !== '\r') {
-          if (source[index] === '\\') {
-            index += 2;
-            continue;
-          }
-          if (source[index] === '[') inCharacterClass = true;
-          else if (source[index] === ']') inCharacterClass = false;
-          else if (source[index] === '/' && !inCharacterClass) {
-            index += 1;
-            while (/[A-Za-z]/.test(source[index] || '')) index += 1;
-            break;
-          }
-          index += 1;
-        }
-        for (let offset = start; offset < Math.min(index, source.length); offset += 1) chars[offset] = ' ';
-        continue;
-      }
-    }
-    if (current === '\'' || current === '"' || current === '`') {
-      const quote = current;
-      const start = index++;
-      while (index < source.length) {
-        if (source[index] === '\\') {
-          index += 2;
-          continue;
-        }
-        if (source[index++] === quote) break;
-      }
-      for (let offset = start; offset < Math.min(index, source.length); offset += 1) {
-        if (source[offset] !== '\n' && source[offset] !== '\r') chars[offset] = ' ';
-      }
-      continue;
-    }
-    index += 1;
+    const maskedUntil = maskComment(source, chars, index) ??
+      maskRegexLiteral(source, chars, index) ??
+      maskString(source, chars, index);
+    if (maskedUntil !== null) index = maskedUntil;
+    else index += 1;
   }
   return chars.join('');
 }
 
-function findClassBody(source, type, requireExport = true) {
-  const masked = maskCommentsAndStrings(source);
-  const escapedType = type.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const prefix = requireExport ? '\\bexport\\s+(?:abstract\\s+)?' : '\\b';
-  const declarations = new RegExp(`${prefix}class\\s+${escapedType}(?=$|[^A-Za-z0-9_$])[^\\{]*\\{`, 'g');
+function findClassDeclaration(masked, declarations) {
   let declaration;
   let depth = 0;
   let scanned = 0;
@@ -126,16 +136,29 @@ function findClassBody(source, type, requireExport = true) {
       if (masked[scanned] === '{') depth += 1;
       else if (masked[scanned] === '}') depth -= 1;
     }
-    if (depth === 0) break;
+    if (depth === 0) return declaration;
   }
-  if (!declaration) return null;
-  const opening = declaration.index + declaration[0].lastIndexOf('{');
-  depth = 1;
+  return null;
+}
+
+function extractClassBody(masked, opening) {
+  let depth = 1;
   for (let index = opening + 1; index < masked.length; index += 1) {
     if (masked[index] === '{') depth += 1;
     else if (masked[index] === '}' && --depth === 0) return masked.slice(opening + 1, index);
   }
   return null;
+}
+
+function findClassBody(source, type, requireExport = true) {
+  const masked = maskCommentsAndStrings(source);
+  const escapedType = type.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const prefix = requireExport ? '\\bexport\\s+(?:abstract\\s+)?' : '\\b';
+  const declarations = new RegExp(`${prefix}class\\s+${escapedType}(?=$|[^A-Za-z0-9_$])[^\\{]*\\{`, 'g');
+  const declaration = findClassDeclaration(masked, declarations);
+  if (!declaration) return null;
+  const opening = declaration.index + declaration[0].lastIndexOf('{');
+  return extractClassBody(masked, opening);
 }
 
 function hasDirectStaticMethod(classBody, name) {

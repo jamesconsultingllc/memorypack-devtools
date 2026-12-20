@@ -249,6 +249,25 @@ test('converts special values safely, including dangerous map keys and cycles', 
   assert.equal(simpleMap['4'], 2);
 });
 
+test('uses the prototype constructor when an instance shadows it', () => {
+  class Shape {
+    constructor() {
+      this.constructor = 'not a constructor';
+      this.radius = 2;
+    }
+  }
+  assert.deepEqual(toJsonSafe(new Shape(), []), {
+    $type: 'Shape',
+    constructor: 'not a constructor',
+    radius: 2,
+  });
+
+  const prototype = Object.create(Object.prototype, {
+    constructor: { get() { throw new Error('inaccessible'); } },
+  });
+  assert.deepEqual(toJsonSafe(Object.create(prototype), []), { $type: 'Object' });
+});
+
 test('validates required shape-specific decoder methods at bundle creation', () => {
   assert.throws(() => createBundle({
     routes: [{ method: 'GET', template: 'items', type: 'WidgetDto', shape: 'array' }],

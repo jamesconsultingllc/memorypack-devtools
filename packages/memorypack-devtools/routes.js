@@ -111,6 +111,83 @@ function normalizedTemplate(segments) {
   }).join('/');
 }
 
+function segmentPatternsOverlap(left, right) {
+  if (left.kind === 'catchall' || right.kind === 'catchall' ||
+      left.kind === 'parameter' || right.kind === 'parameter') return true;
+  if (left.kind === 'literal' && right.kind === 'literal') {
+    return left.value.toLowerCase() === right.value.toLowerCase();
+  }
+  if (left.kind === 'literal') return constraintMatches(right.constraint, left.value);
+  if (right.kind === 'literal') return constraintMatches(left.constraint, right.value);
+  if (left.constraint === right.constraint) return true;
+  if ((left.constraint === 'int' && right.constraint === 'long') ||
+      (left.constraint === 'long' && right.constraint === 'int') ||
+      (left.constraint === 'alpha' && right.constraint === 'bool') ||
+      (left.constraint === 'bool' && right.constraint === 'alpha')) return true;
+  return false;
+}
+
+function routePatternsOverlap(left, right) {
+  const leftRange = routeLengthRange(left);
+  const rightRange = routeLengthRange(right);
+  const commonLength = Math.max(leftRange.minimum, rightRange.minimum);
+  return commonLength <= leftRange.maximum && commonLength <= rightRange.maximum &&
+    routePrefixesOverlap(left, right, commonLength);
+}
+
+function routeLengthRange(segments) {
+  const catchallIndex = segments.findIndex((segment) => segment.kind === 'catchall');
+  const optionalIndex = segments.findIndex((segment) => segment.optional);
+  const minimum = optionalIndex === -1
+    ? (catchallIndex === -1 ? segments.length : catchallIndex)
+    : optionalIndex;
+  return {
+    minimum,
+    maximum: catchallIndex === -1 ? segments.length : Infinity,
+  };
+}
+
+function routePrefixesOverlap(left, right, length) {
+  for (let index = 0; index < length; index += 1) {
+    if (!segmentPatternsOverlap(segmentAt(left, index), segmentAt(right, index))) return false;
+  }
+  return true;
+}
+
+function segmentAt(segments, index) {
+  const catchallIndex = segments.findIndex((segment) => segment.kind === 'catchall');
+  return segments[indexCatchall(catchallIndex, index) ? catchallIndex : index];
+}
+
+function sameRouteSpecificity(left, right) {
+  return left.literalCount === right.literalCount &&
+    left.constrainedCount === right.constrainedCount;
+}
+
+function routesAreAmbiguous(candidate, other) {
+  if (candidate.route.method !== other.route.method) return false;
+  if (candidate.duplicateKey === other.duplicateKey) return true;
+  return (candidate.hasOptional || other.hasOptional) &&
+    sameRouteSpecificity(candidate, other) &&
+    routePatternsOverlap(candidate.segments, other.segments);
+}
+
+function assertNoAmbiguousRoutes(compiled) {
+  for (let index = 0; index < compiled.length; index += 1) {
+    for (let previous = 0; previous < index; previous += 1) {
+      if (routesAreAmbiguous(compiled[index], compiled[previous])) {
+        throw new TypeError(
+          `Ambiguous route: ${compiled[index].route.method} ${compiled[index].route.template}.`,
+        );
+      }
+    }
+  }
+}
+
+function indexCatchall(catchallIndex, index) {
+  return catchallIndex !== -1 && index >= catchallIndex;
+}
+
 /**
  * Validate route JSON and compile its ASP.NET route templates for matching.
  * @param {{routePrefix?: string, routes: Array<{method: string, template: string, type: string, shape: 'single'|'array'}>}} configuration
@@ -152,37 +229,112 @@ function compileRoutes(configuration) {
       duplicateKey: `${route.method.toUpperCase()} ${normalizedTemplate(segments)}`,
       literalCount: segments.filter((segment) => segment.kind === 'literal').length,
       constrainedCount: segments.filter((segment) => segment.kind === 'constrained').length,
+      hasOptional: segments.some((segment) => segment.optional),
     };
   });
 
-  const seen = new Set();
-  for (const candidate of compiled) {
-    if (seen.has(candidate.duplicateKey)) {
-      throw new TypeError(
-        `Ambiguous route: ${candidate.route.method} ${candidate.route.template}.`,
-      );
-    }
-    seen.add(candidate.duplicateKey);
-  }
+  assertNoAmbiguousRoutes(compiled);
   return compiled;
+}
+
+function extractPathname(url) {
+  let pathname = url;
+  const queryIndex = pathname.indexOf('?');
+  const fragmentIndex = pathname.indexOf('#');
+  const suffixIndex = [queryIndex, fragmentIndex].filter((index) => index !== -1).reduce(
+    (first, index) => Math.min(first, index),
+    pathname.length,
+  );
+  pathname = pathname.slice(0, suffixIndex);
+
+  const scheme = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/]*)(.*)$/.exec(pathname);
+  if (scheme) {
+    return scheme[1] ? scheme[2] : null;
+  }
+  if (pathname.startsWith('//')) {
+    const networkPath = stripNetworkAuthority(pathname);
+    return networkPath;
+  }
+  if (pathname.startsWith('/')) return pathname;
+  // Without a leading slash, the first segment is always treated as the host.
+  return stripSchemelessAuthority(pathname) || '';
+}
+
+function stripNetworkAuthority(pathname) {
+  const networkPath = /^\/\/([^/]+)(.*)$/.exec(pathname);
+  return networkPath ? networkPath[2] : null;
+}
+
+function stripSchemelessAuthority(pathname) {
+  const authority = /^([^/?#]+)(\/.*|$)/.exec(pathname);
+  return authority ? authority[2] : null;
+}
+
+function isDotSegment(segment) {
+  return segment === '.' || /^%2e$/i.test(segment);
+}
+
+function isDotDotSegment(segment) {
+  return segment === '..' || /^(?:\.%2e|%2e\.|%2e%2e)$/i.test(segment);
+}
+
+function normalizePathSegments(pathname) {
+  const segments = trimSlashes(pathname).split('/');
+  if (segments.length === 1 && !segments[0]) return [];
+  const normalized = [];
+  try {
+    for (const segment of segments) {
+      if (isDotSegment(segment)) continue;
+      if (isDotDotSegment(segment)) {
+        normalized.pop();
+        continue;
+      }
+      normalized.push(decodeURIComponent(segment));
+    }
+    return normalized.some((segment) => segment === '') ? null : normalized;
+  } catch {
+    return null;
+  }
 }
 
 function decodeUrlPath(url) {
   if (typeof url !== 'string') return null;
-  let pathname;
-  try {
-    pathname = new URL(url, 'http://memorypack.invalid').pathname;
-  } catch {
-    return null;
+  if (/[\u0000-\u001F\u007F\u2028\u2029]/.test(url)) return null;
+  const pathname = extractPathname(url);
+  return pathname === null ? null : normalizePathSegments(pathname);
+}
+
+function matchCandidate(candidate, pathSegments) {
+  const params = {};
+  let pathIndex = 0;
+  for (const segment of candidate.segments) {
+    if (segment.kind === 'catchall') {
+      Object.defineProperty(params, segment.name, {
+        value: pathSegments.slice(pathIndex).join('/'),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      pathIndex = pathSegments.length;
+      break;
+    }
+    if (pathIndex >= pathSegments.length) {
+      if (segment.optional) continue;
+      return null;
+    }
+    const value = pathSegments[pathIndex];
+    if (!routeMatchesSegment(segment, value)) return null;
+    if (segment.name) {
+      Object.defineProperty(params, segment.name, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    pathIndex += 1;
   }
-  const clean = trimSlashes(pathname);
-  if (!clean) return [];
-  try {
-    const segments = clean.split('/').map((segment) => decodeURIComponent(segment));
-    return segments.some((segment) => segment === '') ? null : segments;
-  } catch {
-    return null;
-  }
+  return pathIndex === pathSegments.length ? params : null;
 }
 
 /**
@@ -192,57 +344,13 @@ function decodeUrlPath(url) {
  * @param {string} url Absolute or relative URL.
  * @returns {{route: object, params: Record<string, string>}|null}
  */
-function matchCompiledRoute(compiled, method, url) {
-  if (typeof method !== 'string') return null;
-  const pathSegments = decodeUrlPath(url);
-  if (!pathSegments) return null;
-  const methodUpper = method.toUpperCase();
+function matchCandidates(compiled, methodUpper, pathSegments) {
   const matches = [];
 
   for (const candidate of compiled) {
     if (candidate.route.method !== methodUpper) continue;
-    const params = {};
-    let pathIndex = 0;
-    let matched = true;
-    for (let index = 0; index < candidate.segments.length; index += 1) {
-      const segment = candidate.segments[index];
-      if (segment.kind === 'catchall') {
-        const captured = pathSegments.slice(pathIndex);
-        Object.defineProperty(params, segment.name, {
-          value: captured.join('/'),
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-        pathIndex = pathSegments.length;
-        break;
-      }
-      if (pathIndex >= pathSegments.length) {
-        if (segment.optional) {
-          continue;
-        }
-        matched = false;
-        break;
-      }
-      const value = pathSegments[pathIndex];
-      if (!routeMatchesSegment(segment, value)) {
-        matched = false;
-        break;
-      }
-      if (segment.name) {
-        Object.defineProperty(params, segment.name, {
-          value,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-      }
-      pathIndex += 1;
-    }
-
-    if (matched && pathIndex === pathSegments.length) {
-      matches.push({ candidate, params });
-    }
+    const params = matchCandidate(candidate, pathSegments);
+    if (params) matches.push({ candidate, params });
   }
   if (!matches.length) return null;
   matches.sort((left, right) => {
@@ -250,6 +358,14 @@ function matchCompiledRoute(compiled, method, url) {
       right.candidate.constrainedCount - left.candidate.constrainedCount;
   });
   return { route: matches[0].candidate.route, params: matches[0].params };
+}
+
+function matchCompiledRoute(compiled, method, url) {
+  if (typeof method !== 'string') return null;
+  const pathSegments = decodeUrlPath(url);
+  if (!pathSegments) return null;
+  const methodUpper = method.toUpperCase();
+  return matchCandidates(compiled, methodUpper, pathSegments);
 }
 
 module.exports = {
