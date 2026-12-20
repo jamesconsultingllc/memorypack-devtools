@@ -16,9 +16,11 @@
 | Does `response.getRequestId()` match `request.getId()`? | ✅ Yes | Same id on every request/response pair |
 | Does `response.setBody(Buffer)` change what Insomnia shows? | ✅ Yes | Requests 01 (single, 117 B) and 03 (array, 231 B) were replaced with the envelope |
 | Does the replaced JSON pretty-print and search with a MemoryPack `Content-Type`? | ✅ Yes | Confirmed in the app |
-| Do path parameters (`:id`) render before the hook? | ⬜ Not run | Request 02 not sent |
-| Does the pending map drain on cancel? | ⬜ Not run in the app | Cap and TTL proven in the harness |
-| Skip cases (malformed, unmapped, JSON, 500, no variable) | ⬜ Not run in the app | All proven in the harness (13/13) |
+| Do path parameters (`:id`) render before the hook? | ✅ Yes | Request 02 logged `/api/widgets/from-path-param` and decoded |
+| Empty array | ✅ Decoded | Request 04 (`?empty=1`) decoded on the `widgets` route |
+| Skip cases in the app | ✅ All left untouched | JSON → `skip:content-type`; 500 → `skip:status`; unmapped → `skip:unmapped`; malformed → `skip:decode-error` ("Offset is outside the bounds of the DataView") |
+| Pending map stays bounded | ✅ In the app; cap and TTL in the harness | The collection run of 11 requests never held more than one entry and ended at 0 |
+| Concurrent sends and cancel | ⬜ Not exercised in the app | The collection runner sends one request at a time and request 11 completed rather than being cancelled. The harness covers 30 out-of-order concurrent requests, the cap and the TTL |
 
 ## Findings that change the design
 
