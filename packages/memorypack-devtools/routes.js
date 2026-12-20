@@ -1,9 +1,13 @@
 'use strict';
 
 const SUPPORTED_CONSTRAINTS = new Set(['int', 'long', 'guid', 'bool', 'alpha']);
+const OVERLAPPING_CONSTRAINTS = new Set(['alpha:bool', 'alpha:guid', 'guid:int', 'guid:long', 'int:long']);
 const METHOD_PATTERN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const PARAMETER_PATTERN = /^\{(\*)?([A-Za-z_][A-Za-z0-9_]*)(?::([A-Za-z][A-Za-z0-9]*))?(\?)?\}$/;
-const GUID_PATTERN = /^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}|\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)|\{0x[0-9a-f]{8},0x[0-9a-f]{4},0x[0-9a-f]{4},\{0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2},0x[0-9a-f]{2}\}\})$/i;
+const GUID_N_PATTERN = /^[0-9a-f]{32}$/i;
+const GUID_D_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const GUID_B_PATTERN = /^\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}$/i;
+const GUID_P_PATTERN = /^\([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)$/i;
 
 function splitTemplate(template, label) {
   if (typeof template !== 'string') throw new TypeError(`${label} must be a string.`);
@@ -86,7 +90,7 @@ function constraintMatches(constraint, value) {
     case 'long':
       return /^[+-]?\d+$/.test(value) && BigInt(value) >= -9223372036854775808n && BigInt(value) <= 9223372036854775807n;
     case 'guid':
-      return GUID_PATTERN.test(value);
+      return guidMatches(value);
     case 'bool':
       return /^(true|false)$/i.test(value);
     case 'alpha':
@@ -94,6 +98,97 @@ function constraintMatches(constraint, value) {
     default:
       return false;
   }
+}
+
+function guidMatches(value) {
+  const trimmed = trimGuidWhitespace(value);
+  if (GUID_N_PATTERN.test(trimmed) || GUID_D_PATTERN.test(trimmed) ||
+      GUID_B_PATTERN.test(trimmed) || GUID_P_PATTERN.test(trimmed)) return true;
+  return guidXMatches(trimmed);
+}
+
+function isGuidWhitespace(character) {
+  const code = character.charCodeAt(0);
+  return (code >= 0x0009 && code <= 0x000d) || code === 0x0020 || code === 0x0085 || code === 0x00a0 ||
+    code === 0x1680 || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 ||
+    code === 0x2029 || code === 0x202f || code === 0x205f || code === 0x3000;
+}
+
+function trimGuidWhitespace(value) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isGuidWhitespace(value[start])) start += 1;
+  while (end > start && isGuidWhitespace(value[end - 1])) end -= 1;
+  return value.slice(start, end);
+}
+
+function skipGuidWhitespace(value, cursor) {
+  while (cursor.index < value.length && isGuidWhitespace(value[cursor.index])) cursor.index += 1;
+  return cursor.index;
+}
+
+function expectGuidCharacter(value, cursor, expected) {
+  const index = skipGuidWhitespace(value, cursor);
+  if (value[index]?.toLowerCase() !== expected) return false;
+  cursor.index += 1;
+  return true;
+}
+
+function parseGuidXComponent(value, cursor, maxHexDigits) {
+  if (!expectGuidCharacter(value, cursor, '0') ||
+      !expectGuidCharacter(value, cursor, 'x')) return false;
+
+  let explicitZero = false;
+  let index = skipGuidWhitespace(value, cursor);
+  if (value[index] === '+') {
+    cursor.index += 1;
+    explicitZero = true;
+  }
+  index = skipGuidWhitespace(value, cursor);
+  if (value[index]?.toLowerCase() === '0') {
+    const prefixIndex = cursor.index;
+    cursor.index = index + 1;
+    if (expectGuidCharacter(value, cursor, 'x')) {
+      explicitZero = true;
+    } else {
+      cursor.index = prefixIndex;
+    }
+  }
+
+  let sawDigit = false;
+  let significantDigits = 0;
+  while (cursor.index < value.length) {
+    const index = skipGuidWhitespace(value, cursor);
+    const character = value[index]?.toLowerCase();
+    if ((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')) {
+      sawDigit = true;
+      if (character !== '0' || significantDigits > 0) {
+        significantDigits += 1;
+        if (significantDigits > maxHexDigits) return false;
+      }
+      cursor.index += 1;
+      continue;
+    }
+    return (sawDigit || explicitZero) && (character === ',' || character === '}');
+  }
+  return false;
+}
+
+function guidXMatches(value) {
+  const cursor = { index: 0 };
+  if (!expectGuidCharacter(value, cursor, '{')) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (!parseGuidXComponent(value, cursor, 8) ||
+        !expectGuidCharacter(value, cursor, ',')) return false;
+  }
+  if (!expectGuidCharacter(value, cursor, '{')) return false;
+  for (let index = 0; index < 8; index += 1) {
+    if (!parseGuidXComponent(value, cursor, 2)) return false;
+    const separator = index === 7 ? '}' : ',';
+    if (!expectGuidCharacter(value, cursor, separator)) return false;
+  }
+  if (!expectGuidCharacter(value, cursor, '}')) return false;
+  return skipGuidWhitespace(value, cursor) === value.length;
 }
 
 function routeMatchesSegment(segment, value) {
@@ -121,11 +216,7 @@ function segmentPatternsOverlap(left, right) {
   if (left.kind === 'literal') return constraintMatches(right.constraint, left.value);
   if (right.kind === 'literal') return constraintMatches(left.constraint, right.value);
   if (left.constraint === right.constraint) return true;
-  if ((left.constraint === 'int' && right.constraint === 'long') ||
-      (left.constraint === 'long' && right.constraint === 'int') ||
-      (left.constraint === 'alpha' && right.constraint === 'bool') ||
-      (left.constraint === 'bool' && right.constraint === 'alpha')) return true;
-  return false;
+  return OVERLAPPING_CONSTRAINTS.has([left.constraint, right.constraint].sort().join(':'));
 }
 
 function routePatternsOverlap(left, right) {
@@ -280,6 +371,7 @@ function isDotDotSegment(segment) {
 }
 
 function normalizePathSegments(pathname) {
+  if (pathname.startsWith('//')) return null;
   const segments = trimSlashes(pathname).split('/');
   if (segments.length === 1 && !segments[0]) return [];
   const normalized = [];

@@ -35,26 +35,39 @@ test('matches ASP.NET templates with prefix, constraints, optional and catch-all
   assert.deepEqual(matchCompiledRoute(compiled, 'GET', '/API/files/a%20b/c').params, { path: 'a b/c' });
 });
 
-test('matches all Guid.TryParse formats case-insensitively and rejects near-misses', () => {
+test('matches Guid.TryParse formats, whitespace and X component values', () => {
   const compiled = compileRoutes({
     routes: [{ method: 'GET', template: 'guid/{value:guid}', type: 'WidgetDto', shape: 'single' }],
   });
   const values = [
     ['3F2B8C1E5A7D4E2F9B106C4D8E2A1F00', true],
-    ['3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00', true],
+    ['3F2B8C1E-5A7D-4E2F-9B10-6C4D8E2A1F00', true],
+    ['  3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00  ', true],
+    ['3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00\n', true],
+    ['\u00853f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00\u0085', true],
+    ['\ufeff3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00\ufeff', false],
     ['{3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00}', true],
     ['(3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00)', true],
+    ['{3f2b8c1e5a7d4e2f9b106c4d8e2a1f00}', false],
     ['{0x3f2b8c1e,0x5a7d,0x4e2f,{0x9b,0x10,0x6c,0x4d,0x8e,0x2a,0x1f,0x00}}', true],
+    ['{0X1,0X2,0X3,{0X4,0X5,0X6,0X7,0X8,0X9,0XA,0XB}}', true],
+    ['{0x+1,0x+2,0x+3,{0x+4,0x+5,0x+6,0x+7,0x+8,0x+9,0xa,0xb}}', true],
+    ['{0x0x1,0x0x2,0x0x3,{0x0x4,0x0x5,0x0x6,0x0x7,0x0x8,0x0x9,0xa,0xb}}', true],
+    ['{0x+,0x2,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa,0xb}}', true],
+    ['{0x1,0x2,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa,0xb}}', true],
+    ['{0x0,0x0,0x0,{0x0,0x0,0x0,0x0,0x0,0x0,0x0,0x0}}', true],
+    ['{ 0x1, 0x2,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa,0xb}}', true],
+    ['{0x1,0x12345,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa,0xb}}', true],
+    ['{0x1,0x2,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa,0x0b}}', true],
+    ['{0x123456789,0x2,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa,0xb}}', false],
+    ['{0x1,0x2,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa,0x123}}', false],
     ['3f2b8c1e5a7d4e2f9b106c4d8e2a1f0', false],
     ['3f2b8c1e-5a7d-4e2f-9b1-6c4d8e2a1f00', false],
-    ['{3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00', false],
-    ['(3f2b8c1e-5a7d-4e2f-9b10-6c4d8e2a1f00}', false],
-    ['{0x3f2b8c1,0x5a7d,0x4e2f,{0x9b,0x10,0x6c,0x4d,0x8e,0x2a,0x1f,0x00}}', false],
-    ['{0x3f2b8c1e,0x5a7d,0x4e2f,{0x9b,0x10,0x6c,0x4d,0x8e,0x2a,0x1f}}', false],
+    ['{0x1,0x2,0x3,{0x4,0x5,0x6,0x7,0x8,0x9,0xa}}', false],
   ];
 
   for (const [value, shouldMatch] of values) {
-    assert.equal(Boolean(matchCompiledRoute(compiled, 'GET', `/guid/${value}`)), shouldMatch, value);
+    assert.equal(Boolean(matchCompiledRoute(compiled, 'GET', `/guid/${encodeURIComponent(value)}`)), shouldMatch, value);
   }
 });
 
@@ -67,24 +80,31 @@ test('accepts and rejects each supported constraint, and refuses empty path segm
       { method: 'GET', template: 'bool/{value:bool}', type: 'WidgetDto', shape: 'single' },
       { method: 'GET', template: 'alpha/{value:alpha}', type: 'WidgetDto', shape: 'single' },
       { method: 'GET', template: 'required/{value}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'widgets', type: 'WidgetDto', shape: 'single' },
     ],
   });
   const cases = [
     ['/int/2147483647', true],
     ['/int/2147483648', false],
+    [`/int/${'0'.repeat(32)}`, true],
     ['/long/9223372036854775807', true],
     ['/long/9223372036854775808', false],
+    [`/long/${'0'.repeat(32)}`, true],
     ['/guid/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', true],
+    [`/guid/${'a'.repeat(32)}`, true],
     ['/guid/not-a-guid', false],
     ['/bool/TRUE', true],
     ['/bool/1', false],
     ['/alpha/AbCd', true],
+    [`/alpha/${'a'.repeat(32)}`, true],
     ['/alpha/abc1', false],
   ];
   for (const [url, shouldMatch] of cases) {
     assert.equal(Boolean(matchCompiledRoute(compiled, 'GET', url)), shouldMatch, url);
   }
   assert.equal(matchCompiledRoute(compiled, 'GET', '/required//value'), null);
+  assert.equal(matchCompiledRoute(compiled, 'GET', 'https://host//widgets'), null);
+  assert.ok(matchCompiledRoute(compiled, 'GET', '/widgets/'));
 });
 
 test('prefers routes by total literal count, then total constrained count', () => {
@@ -118,6 +138,21 @@ test('rejects duplicate normalized routes and unsupported route syntax', () => {
   assert.throws(() => compileRoutes({ routes: [route('widgets?expand=true')] }), /query or fragment/);
   assert.throws(() => compileRoutes({ routes: [route('widgets/{id?}/details')] }), /trailing segments/);
   assert.throws(() => compileRoutes({ routePrefix: 0, routes: [route('widgets')] }), /routePrefix must be a string/);
+});
+
+test('rejects optional routes that overlap GUID, alpha, int and long constraints in either order', () => {
+  const route = (template) => ({
+    method: 'GET',
+    template,
+    type: 'WidgetDto',
+    shape: 'single',
+  });
+  for (const constraint of ['alpha', 'int', 'long']) {
+    const guidOptional = route(`items/{id:guid?}`);
+    const other = route(`items/{id:${constraint}}`);
+    assert.throws(() => compileRoutes({ routes: [guidOptional, other] }), /Ambiguous route/);
+    assert.throws(() => compileRoutes({ routes: [other, guidOptional] }), /Ambiguous route/);
+  }
 });
 
 test('decodes with the mapped generated-style codec and includes the versioned envelope', () => {

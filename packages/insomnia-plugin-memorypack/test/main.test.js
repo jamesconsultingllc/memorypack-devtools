@@ -372,19 +372,25 @@ test('uses the latest request for a saved request id and reloads a changed bundl
   await sendResponse(latest.response);
   assert.deepEqual(JSON.parse(latest.replacement.toString()), { url: '/latest', version: 1 });
 
-  const before = fs.statSync(bundlePath).mtimeMs;
-  fs.writeFileSync(bundlePath, `
-    module.exports = { formatVersion: 1, decodeResponse() {
-      return { outcome: 'decoded', body: { version: 2 } };
-    } };
-  `);
-  const later = new Date(Math.max(Date.now() + 5000, before + 5000));
-  fs.utimesSync(bundlePath, later, later);
+  const resolvedPath = require.resolve(bundlePath);
+  const pluginModule = require.cache[require.resolve('../main')];
+  assert.equal(pluginModule.children.filter((child) => child.filename === resolvedPath).length, 1);
+  for (const version of [2, 3, 4]) {
+    const before = fs.statSync(bundlePath).mtimeMs;
+    fs.writeFileSync(bundlePath, `
+      module.exports = { formatVersion: 1, decodeResponse() {
+        return { outcome: 'decoded', body: { version: ${version} } };
+      } };
+    `);
+    const later = new Date(Math.max(Date.now() + 5000, before + 5000));
+    fs.utimesSync(bundlePath, later, later);
 
-  await sendRequest(makeRequest('reload-id', bundlePath, 'GET', '/reloaded'));
-  const reloaded = makeResponse('reload-id');
-  await sendResponse(reloaded.response);
-  assert.deepEqual(JSON.parse(reloaded.replacement.toString()), { version: 2 });
+    await sendRequest(makeRequest(`reload-id-${version}`, bundlePath, 'GET', '/reloaded'));
+    const reloaded = makeResponse(`reload-id-${version}`);
+    await sendResponse(reloaded.response);
+    assert.deepEqual(JSON.parse(reloaded.replacement.toString()), { version });
+    assert.equal(pluginModule.children.filter((child) => child.filename === resolvedPath).length, 1);
+  }
 });
 
 test('does not reuse a stale cached bundle after a failed load and mtime reversion', async (t) => {

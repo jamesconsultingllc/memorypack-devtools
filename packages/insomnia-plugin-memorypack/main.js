@@ -76,6 +76,13 @@ function prunePendingRequests(now) {
   }
 }
 
+function invalidateBundleModule(resolvedPath) {
+  delete require.cache[resolvedPath];
+  for (let index = module.children.length - 1; index >= 0; index -= 1) {
+    if (module.children[index].filename === resolvedPath) module.children.splice(index, 1);
+  }
+}
+
 /** @param {string} bundlePath @returns {LoadedBundle | null} */
 function getBundle(bundlePath) {
   let mtimeMs;
@@ -97,7 +104,7 @@ function getBundle(bundlePath) {
 
   try {
     const resolvedPath = require.resolve(bundlePath);
-    delete require.cache[resolvedPath];
+    invalidateBundleModule(resolvedPath);
     const bundle = require(resolvedPath);
     if (!bundle || bundle.formatVersion !== 1 || typeof bundle.decodeResponse !== 'function') {
       failedBundles.set(bundlePath, mtimeMs);
