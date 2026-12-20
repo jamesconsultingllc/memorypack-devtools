@@ -1,0 +1,34 @@
+{
+  "name": "insomnia-plugin-memorypack",
+  "version": "0.0.1-alpha.0",
+  "description": "Unofficial Insomnia plugin that shows MemoryPack responses as readable JSON. Not affiliated with Cysharp. Pre-release placeholder.",
+  "keywords": [
+    "insomnia",
+    "insomnia-plugin",
+    "memorypack",
+    "devtools",
+    "decoder"
+  ],
+  "license": "MIT",
+  "author": "James Consulting LLC",
+  "homepage": "https://github.com/jamesconsultingllc/memorypack-devtools#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jamesconsultingllc/memorypack-devtools.git",
+    "directory": "packages/insomnia-plugin-memorypack"
+  },
+  "bugs": {
+    "url": "https://github.com/jamesconsultingllc/memorypack-devtools/issues"
+  },
+  "main": "main.js",
+  "insomnia": {
+    "name": "memorypack",
+    "displayName": "MemoryPack Decoder (unofficial)",
+    "description": "Shows application/x-memorypack responses as readable JSON. Pre-release placeholder: does nothing yet."
+  },
+  "files": [
+    "main.js",
+    "README.md",
+    "LICENSE"
+  ]
+}

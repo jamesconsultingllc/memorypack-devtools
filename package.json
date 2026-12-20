@@ -1,0 +1,10 @@
+{
+  "name": "memorypack-devtools-monorepo",
+  "private": true,
+  "description": "Unofficial developer tools for inspecting MemoryPack HTTP responses. Not affiliated with Cysharp.",
+  "license": "MIT",
+  "author": "James Consulting LLC",
+  "workspaces": [
+    "packages/*"
+  ]
+}
