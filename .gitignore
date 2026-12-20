@@ -3,3 +3,6 @@ node_modules/
 dist/
 coverage/
 .DS_Store
+node-compile-cache/
+tools/fixture-gen/bin/
+tools/fixture-gen/obj/

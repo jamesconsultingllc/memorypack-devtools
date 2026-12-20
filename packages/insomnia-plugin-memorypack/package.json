@@ -1,7 +1,7 @@
 {
   "name": "insomnia-plugin-memorypack",
-  "version": "0.0.1-alpha.1",
-  "description": "Unofficial Insomnia plugin that shows MemoryPack responses as readable JSON. Not affiliated with Cysharp. Pre-release placeholder.",
+  "version": "0.1.0-alpha.0",
+  "description": "Unofficial Insomnia plugin that shows MemoryPack responses as readable JSON. Not affiliated with Cysharp or Kong.",
   "keywords": [
     "insomnia",
     "insomnia-plugin",
@@ -24,7 +24,10 @@
   "insomnia": {
     "name": "memorypack",
     "displayName": "MemoryPack Decoder (unofficial)",
-    "description": "Shows application/x-memorypack responses as readable JSON. Pre-release placeholder: does nothing yet."
+    "description": "Shows application/x-memorypack responses as readable JSON using a local decoder bundle."
+  },
+  "scripts": {
+    "test": "node --test"
   },
   "files": [
     "main.js",

@@ -1,0 +1,7 @@
+{
+  "routePrefix": "api",
+  "routes": [
+    { "method": "GET", "template": "widgets", "type": "WidgetDto", "shape": "array" },
+    { "method": "GET", "template": "widgets/{id:guid}", "type": "WidgetDto", "shape": "single" }
+  ]
+}
