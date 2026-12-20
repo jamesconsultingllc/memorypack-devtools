@@ -1,0 +1,12 @@
+{
+  "name": "insomnia-plugin-memorypack-spike",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Throwaway Insomnia hook spike for memorypack-devtools. Not published.",
+  "main": "main.js",
+  "insomnia": {
+    "name": "memorypack-spike",
+    "displayName": "MemoryPack hook spike (unofficial)",
+    "description": "Spike: logs hook behavior and decodes MemoryPack test responses."
+  }
+}

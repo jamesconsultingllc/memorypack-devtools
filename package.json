@@ -6,5 +6,8 @@
   "author": "James Consulting LLC",
   "workspaces": [
     "packages/*"
-  ]
+  ],
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
 }
