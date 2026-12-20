@@ -90,6 +90,13 @@ test('accepts and rejects each supported constraint, and refuses empty path segm
     ['/int/42%20', true],
     ['/int/%0942', true],
     ['/int/42%0A', true],
+    ['/int/42%00', true],
+    ['/int/42%00%00', true],
+    ['/int/42%20%00', true],
+    ['/int/42%00%20', false],
+    ['/int/%0042', false],
+    ['/int/4%002', false],
+    ['/int/%00', false],
     ['/int/+42', true],
     ['/int/007', true],
     ['/int/-2147483648', true],
@@ -112,6 +119,13 @@ test('accepts and rejects each supported constraint, and refuses empty path segm
     ['/long/-9223372036854775808', true],
     ['/long/-9223372036854775809', false],
     ['/long/%201', true],
+    ['/long/42%00', true],
+    ['/long/42%00%00', true],
+    ['/long/42%20%00', true],
+    ['/long/42%00%20', false],
+    ['/long/%0042', false],
+    ['/long/4%002', false],
+    ['/long/%00', false],
     [`/long/${'0'.repeat(32)}`, true],
     ['/guid/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', true],
     [`/guid/${'a'.repeat(32)}`, true],
@@ -187,6 +201,24 @@ test('rejects optional routes that overlap GUID, alpha, int and long constraints
     const other = route(`items/{id:${constraint}}`);
     assert.throws(() => compileRoutes({ routes: [guidOptional, other] }), /Ambiguous route/);
     assert.throws(() => compileRoutes({ routes: [other, guidOptional] }), /Ambiguous route/);
+  }
+});
+
+test('GUID and integer constraints both accept zero-padded numeric GUIDs', () => {
+  const compiled = compileRoutes({
+    routes: ['guid', 'int', 'long'].map((constraint) => ({
+      method: 'GET',
+      template: `${constraint}/{id:${constraint}}`,
+      type: 'WidgetDto',
+      shape: 'single',
+    })),
+  });
+  // Leading zeros make these valid GUIDs without exceeding integer limits.
+  for (const value of ['00000000000000000000000000000000', '00000000000000000000000000000001',
+    '00000000000000000000000000000042']) {
+    for (const constraint of ['guid', 'int', 'long']) {
+      assert.ok(matchCompiledRoute(compiled, 'GET', `/${constraint}/${value}`), `${constraint}: ${value}`);
+    }
   }
 });
 

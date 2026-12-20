@@ -108,6 +108,7 @@ function integerConstraintMatches(value, maximum, minimumMagnitude) {
   let start = 0;
   let end = value.length;
   while (start < end && isNumberStyleWhitespace(value.charCodeAt(start))) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 0) end -= 1;
   while (end > start && isNumberStyleWhitespace(value.charCodeAt(end - 1))) end -= 1;
 
   let negative = false;

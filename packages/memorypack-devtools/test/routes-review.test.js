@@ -92,6 +92,20 @@ test('allows routes with overlapping-looking but disjoint path patterns', () => 
   }
 });
 
+test('detects optional constraint overlaps in either declaration order', () => {
+  for (const [optional, required] of [
+    ['x/{a:int?}', 'x/{b:long}'],
+    ['x/{a:bool?}', 'x/{b:alpha}'],
+  ]) {
+    const routes = [route('GET', optional), route('GET', required)];
+    assert.throws(() => compileRoutes({ routes }), /Ambiguous route/);
+    assert.throws(() => compileRoutes({ routes: routes.reverse() }), /Ambiguous route/);
+  }
+  const disjoint = [route('GET', 'x/{a:int}/y'), route('GET', 'x/{b:alpha?}')];
+  assert.doesNotThrow(() => compileRoutes({ routes: disjoint }));
+  assert.doesNotThrow(() => compileRoutes({ routes: disjoint.reverse() }));
+});
+
 test('rejects leading and repeated trailing empty path segments', () => {
   const compiled = compileRoutes({ routes: [route('GET', 'widgets')] });
 
@@ -117,6 +131,24 @@ test('matches long untrusted paths in linear time', () => {
   started = performance.now();
   assert.equal(matchCompiledRoute(compiled, 'GET', manySegments), null);
   assert.ok(performance.now() - started < 500, '500,000 path segments should match in under 500 ms');
+});
+
+test('matches long integer constraint inputs in linear time', () => {
+  const inputs = [
+    [encodeURIComponent(`${' '.repeat(999_999)}1`), true, 'whitespace'],
+    ['0'.repeat(1_000_000), true, 'zero digits'],
+    ['9'.repeat(1_000_000), false, 'overflowing digits'],
+    ['+'.repeat(1_000_000), false, 'signs'],
+  ];
+  for (const constraint of ['int', 'long']) {
+    const compiled = compileRoutes({ routes: [route('GET', `values/{id:${constraint}}`)] });
+    for (const [value, expected, label] of inputs) {
+      const url = `/values/${value}`;
+      const started = performance.now();
+      assert.equal(Boolean(matchCompiledRoute(compiled, 'GET', url)), expected, `${constraint}: ${label}`);
+      assert.ok(performance.now() - started < 500, `${constraint} ${label} should match in under 500 ms`);
+    }
+  }
 });
 
 test('preserves deterministic literal and constrained precedence for optional routes', () => {
