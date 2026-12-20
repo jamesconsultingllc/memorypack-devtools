@@ -1,0 +1,130 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "__export_date": "2026-12-20T00:00:00.000Z",
+  "__export_source": "memorypack-devtools spike",
+  "resources": [
+    {
+      "_id": "wrk_mpspike",
+      "_type": "workspace",
+      "parentId": null,
+      "name": "MemoryPack hook spike",
+      "description": "Throwaway collection for the memorypack-devtools Insomnia hook spike.",
+      "scope": "collection"
+    },
+    {
+      "_id": "env_mpspike_base",
+      "_type": "environment",
+      "parentId": "wrk_mpspike",
+      "name": "Base Environment",
+      "data": {
+        "base_url": "http://127.0.0.1:5099/api",
+        "widget_id": "abc-123",
+        "memorypack_bundle": "<absolute path to your clone>/spike/insomnia-hooks/dist/memorypack-bundle.cjs"
+      },
+      "dataPropertyOrder": null,
+      "color": null,
+      "isPrivate": false
+    },
+    {
+      "_id": "req_mpspike_01",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "01 single widget (env var in URL)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/widgets/{{ _.widget_id }}",
+      "body": {}, "parameters": [], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_02",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "02 single widget (path parameter :id)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/widgets/:id",
+      "pathParameters": [{ "name": "id", "value": "from-path-param" }],
+      "body": {}, "parameters": [], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_03",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "03 widget list (array)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/widgets",
+      "body": {}, "parameters": [], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_04",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "04 empty list",
+      "method": "GET",
+      "url": "{{ _.base_url }}/widgets",
+      "body": {}, "parameters": [{ "name": "empty", "value": "1" }], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_05",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "05 malformed bytes (should stay raw)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/malformed/1",
+      "body": {}, "parameters": [], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_06",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "06 unmapped route (should stay raw)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/unmapped",
+      "body": {}, "parameters": [], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_07",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "07 JSON response (should stay JSON)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/json",
+      "body": {}, "parameters": [], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_08",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "08 server error 500 (should stay raw)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/error",
+      "body": {}, "parameters": [], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_09",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "09 slow single (5 s) - send, then send 10 right away",
+      "method": "GET",
+      "url": "{{ _.base_url }}/widgets/slow",
+      "body": {}, "parameters": [{ "name": "delay", "value": "5000" }], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_10",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "10 slow list (2 s)",
+      "method": "GET",
+      "url": "{{ _.base_url }}/widgets",
+      "body": {}, "parameters": [{ "name": "delay", "value": "2000" }], "headers": [], "authentication": {}
+    },
+    {
+      "_id": "req_mpspike_11",
+      "_type": "request",
+      "parentId": "wrk_mpspike",
+      "name": "11 slow (8 s) - send, then cancel",
+      "method": "GET",
+      "url": "{{ _.base_url }}/widgets/cancel-me",
+      "body": {}, "parameters": [{ "name": "delay", "value": "8000" }], "headers": [], "authentication": {}
+    }
+  ]
+}

@@ -77,6 +77,22 @@ function matchRoute(bundle, method, url) {
   }) || null;
 }
 
+// Inside Insomnia, response.getBody() is not always a Node Buffer with a
+// backing ArrayBuffer. Normalize whatever it returns to a standalone Uint8Array.
+function describeBody(body) {
+  if (body == null) return String(body);
+  const ctor = body.constructor ? body.constructor.name : 'none';
+  return `${typeof body}/${ctor}/isBuffer=${Buffer.isBuffer(body)}/hasBuffer=${body.buffer !== undefined}/length=${body.length}`;
+}
+
+function toBytes(body) {
+  if (body == null) return null;
+  if (typeof body === 'string') return null; // already text: not raw MemoryPack bytes
+  if (body.type === 'Buffer' && Array.isArray(body.data)) return Uint8Array.from(body.data); // JSON-serialized Buffer
+  if (typeof body.length === 'number') return Uint8Array.from(body); // Buffer, Uint8Array or array-like
+  return null;
+}
+
 function toJsonSafe(value) {
   return JSON.parse(JSON.stringify(value, (key, v) => {
     if (typeof v === 'bigint') return v.toString();
@@ -113,7 +129,7 @@ module.exports.requestHooks = [
 ];
 
 module.exports.responseHooks = [
-  context => {
+  async context => {
     const res = context.response;
     const id = res.getRequestId();
     const entry = pending.get(id);
@@ -136,20 +152,22 @@ module.exports.responseHooks = [
     const route = matchRoute(bundle, entry.method, entry.url);
     if (!route) return log({ ...base, outcome: 'skip:unmapped', path: urlPath(entry.url) });
 
-    const body = res.getBody();
-    if (!body || body.length === 0) return log({ ...base, outcome: 'skip:empty-body' });
+    // Insomnia 13: getBody() returns a Promise. Awaiting also works if it is sync.
+    const body = await res.getBody();
+    const bodyType = describeBody(body);
+    const u8 = toBytes(body);
+    if (!u8 || u8.length === 0) return log({ ...base, outcome: 'skip:empty-or-unusable-body', bodyType });
 
     try {
-      const bytes = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
-      const decoded = route.decode(bytes);
+      const decoded = route.decode(u8.buffer); // u8 is a fresh copy, so its buffer is exactly the payload
       const envelope = {
         decoded: toJsonSafe(decoded),
-        raw: { contentType: MEDIA_TYPE, byteLength: body.length, base64: body.toString('base64') },
+        raw: { contentType: MEDIA_TYPE, byteLength: u8.length, base64: Buffer.from(u8).toString('base64') },
       };
-      res.setBody(Buffer.from(JSON.stringify(envelope, null, 2), 'utf8'));
-      log({ ...base, outcome: 'decoded', route: route.template, shape: route.shape });
+      await res.setBody(Buffer.from(JSON.stringify(envelope, null, 2), 'utf8'));
+      log({ ...base, outcome: 'decoded', route: route.template, shape: route.shape, bodyType });
     } catch (err) {
-      log({ ...base, outcome: 'skip:decode-error', route: route.template, error: String(err && err.message) });
+      log({ ...base, outcome: 'skip:decode-error', route: route.template, bodyType, error: String(err && err.message) });
     }
   },
 ];

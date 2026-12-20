@@ -44,8 +44,8 @@ async function responseContext(id, url) {
         getRequestId: () => id,
         getStatusCode: () => r.status,
         getHeader: name => r.headers.get(name),
-        getBody: () => body,
-        setBody: b => { body = b; },
+        getBody: async () => body, // Insomnia 13 returns a Promise
+        setBody: async b => { body = b; },
       },
     },
   };
@@ -56,7 +56,7 @@ async function send(pathAndQuery, env = { memorypack_bundle: BUNDLE }) {
   const { id, context } = requestContext('GET', url, env);
   plugin.requestHooks[0](context);
   const res = await responseContext(id, url);
-  plugin.responseHooks[0](res.context);
+  await plugin.responseHooks[0](res.context);
   return { body: res.current(), original: res.original, changed: res.current() !== res.original };
 }
 
@@ -135,7 +135,7 @@ async function check(name, fn) {
     });
     const outcomes = await Promise.all(started.map(async s => {
       const res = await responseContext(s.id, s.url);
-      plugin.responseHooks[0](res.context);
+      await plugin.responseHooks[0](res.context);
       return { p: s.p, body: res.current(), changed: res.current() !== res.original };
     }));
     for (const o of outcomes) {
