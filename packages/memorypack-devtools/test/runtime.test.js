@@ -1,0 +1,256 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { createBundle, toJsonSafe } = require('../runtime');
+const { compileRoutes, matchCompiledRoute } = require('../routes');
+
+function codecFor(value, { serialize, deserialize } = {}) {
+  class Codec {}
+  Codec.deserialize = deserialize || (() => value);
+  if (serialize !== false) Codec.serialize = serialize || (() => Uint8Array.of(1, 2));
+  return Codec;
+}
+
+test('matches ASP.NET templates with prefix, constraints, optional and catch-all parameters', () => {
+  const compiled = compileRoutes({
+    routePrefix: 'api',
+    routes: [
+      { method: 'GET', template: 'widgets/{id:guid}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'reports/{year:int}/{month?}/{day?}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'files/{*path}', type: 'WidgetDto', shape: 'single' },
+    ],
+  });
+
+  const widget = matchCompiledRoute(compiled, 'get', 'https://example.test/API/widgets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/?x=1');
+  assert.equal(widget.route.template, 'widgets/{id:guid}');
+  assert.deepEqual(widget.params, { id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
+  assert.equal(matchCompiledRoute(compiled, 'GET', '/api/widgets/not-a-guid'), null);
+  assert.deepEqual(matchCompiledRoute(compiled, 'GET', '/api/reports/2026').params, { year: '2026' });
+  assert.deepEqual(matchCompiledRoute(compiled, 'GET', '/api/reports/2026/12/20').params, {
+    year: '2026',
+    month: '12',
+    day: '20',
+  });
+  assert.deepEqual(matchCompiledRoute(compiled, 'GET', '/API/files/a%20b/c').params, { path: 'a b/c' });
+});
+
+test('accepts and rejects each supported constraint, and refuses empty path segments', () => {
+  const compiled = compileRoutes({
+    routes: [
+      { method: 'GET', template: 'int/{value:int}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'long/{value:long}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'guid/{value:guid}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'bool/{value:bool}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'alpha/{value:alpha}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'required/{value}', type: 'WidgetDto', shape: 'single' },
+    ],
+  });
+  const cases = [
+    ['/int/2147483647', true],
+    ['/int/2147483648', false],
+    ['/long/9223372036854775807', true],
+    ['/long/9223372036854775808', false],
+    ['/guid/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', true],
+    ['/guid/not-a-guid', false],
+    ['/bool/TRUE', true],
+    ['/bool/1', false],
+    ['/alpha/AbCd', true],
+    ['/alpha/abc1', false],
+  ];
+  for (const [url, shouldMatch] of cases) {
+    assert.equal(Boolean(matchCompiledRoute(compiled, 'GET', url)), shouldMatch, url);
+  }
+  assert.equal(matchCompiledRoute(compiled, 'GET', '/required//value'), null);
+});
+
+test('prefers routes by total literal count, then total constrained count', () => {
+  const literalRoutes = compileRoutes({
+    routes: [
+      { method: 'GET', template: '{x}/fixed/end', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'fixed/{y}/{z}', type: 'WidgetDto', shape: 'single' },
+    ],
+  });
+  assert.equal(matchCompiledRoute(literalRoutes, 'GET', '/fixed/fixed/end').route.template, '{x}/fixed/end');
+
+  const constrainedRoutes = compileRoutes({
+    routes: [
+      { method: 'GET', template: 'widgets/{id}', type: 'WidgetDto', shape: 'single' },
+      { method: 'GET', template: 'widgets/{id:int}', type: 'WidgetDto', shape: 'single' },
+    ],
+  });
+  assert.equal(matchCompiledRoute(constrainedRoutes, 'GET', '/widgets/42').route.template, 'widgets/{id:int}');
+});
+
+test('rejects duplicate normalized routes and unsupported route syntax', () => {
+  const route = (template) => ({
+    method: 'GET',
+    template,
+    type: 'WidgetDto',
+    shape: 'single',
+  });
+  assert.throws(() => compileRoutes({ routes: [route('widgets/{id}'), route('widgets/{name}')] }), /Ambiguous route/);
+  assert.doesNotThrow(() => compileRoutes({ routes: [route('widgets/{id:int}'), route('widgets/{name:long}')] }));
+  assert.throws(() => compileRoutes({ routes: [route('widgets/{id:regex}')] }), /unsupported route constraint/);
+  assert.throws(() => compileRoutes({ routes: [route('widgets?expand=true')] }), /query or fragment/);
+  assert.throws(() => compileRoutes({ routes: [route('widgets/{id?}/details')] }), /trailing segments/);
+  assert.throws(() => compileRoutes({ routePrefix: 0, routes: [route('widgets')] }), /routePrefix must be a string/);
+});
+
+test('decodes with the mapped generated-style codec and includes the versioned envelope', () => {
+  class WidgetDto {
+    constructor() {
+      this.id = 'sample';
+      this.bigNumber = 9007199254740993n;
+      this.createdAt = new Date('2026-01-02T03:04:05.000Z');
+      this.tags = new Set(['one', 'two']);
+    }
+  }
+  WidgetDto.deserialize = (bytes) => {
+    assert.ok(bytes instanceof ArrayBuffer);
+    return new WidgetDto();
+  };
+  WidgetDto.serialize = () => Uint8Array.of(8, 9);
+
+  const bundle = createBundle({
+    routePrefix: 'api',
+    routes: [{ method: 'GET', template: 'widgets/{id:guid}', type: 'WidgetDto', shape: 'single' }],
+  }, { WidgetDto });
+  const bytes = Buffer.from([8, 9]);
+  const result = bundle.decodeResponse({
+    method: 'GET',
+    url: 'https://example.test/api/widgets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee?secret=ignored',
+    bytes,
+  });
+
+  assert.equal(bundle.formatVersion, 1);
+  assert.equal(bundle.toolVersion, '0.1.0-alpha.0');
+  assert.deepEqual(bundle.routes, [{
+    method: 'GET',
+    template: 'widgets/{id:guid}',
+    type: 'WidgetDto',
+    shape: 'single',
+  }]);
+  assert.equal(bundle.matchRoute('GET', '/api/widgets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee').route.template, 'widgets/{id:guid}');
+  assert.deepEqual(result, {
+    outcome: 'decoded',
+    body: {
+      decoded: {
+        $type: 'WidgetDto',
+        id: 'sample',
+        bigNumber: '9007199254740993',
+        createdAt: '2026-01-02T03:04:05.000Z',
+        tags: ['one', 'two'],
+      },
+      raw: {
+        contentType: 'application/x-memorypack',
+        byteLength: 2,
+        base64: 'CAk=',
+      },
+      meta: {
+        route: 'GET widgets/{id:guid}',
+        type: 'WidgetDto',
+        shape: 'single',
+        warnings: [],
+      },
+    },
+  });
+});
+
+test('returns unmapped and error outcomes without throwing', () => {
+  const bundle = createBundle({
+    routes: [{ method: 'GET', template: 'items', type: 'WidgetDto', shape: 'single' }],
+  }, {
+    WidgetDto: codecFor(null, {
+      deserialize: () => { throw new Error('bad payload'); },
+    }),
+  });
+  assert.deepEqual(bundle.decodeResponse({ method: 'POST', url: '/items', bytes: Uint8Array.of() }), { outcome: 'unmapped' });
+  assert.deepEqual(bundle.decodeResponse({ method: 'GET', url: '/other', bytes: [] }), { outcome: 'unmapped' });
+  assert.deepEqual(bundle.decodeResponse({ method: 'GET', url: '/items', bytes: Uint8Array.of() }), {
+    outcome: 'error',
+    route: { method: 'GET', template: 'items', type: 'WidgetDto', shape: 'single' },
+    message: 'bad payload',
+  });
+  assert.deepEqual(bundle.decodeResponse({ method: 'GET', url: '/items', bytes: 'not bytes' }).outcome, 'error');
+});
+
+test('contains hostile error objects in decoder and serializer failures', () => {
+  const hostileError = Object.create(null);
+  Object.defineProperty(hostileError, 'message', {
+    get() { throw new Error('hostile getter'); },
+  });
+  const routes = {
+    routes: [{ method: 'GET', template: 'items', type: 'WidgetDto', shape: 'single' }],
+  };
+  const decoderError = createBundle(routes, {
+    WidgetDto: codecFor(null, { deserialize: () => { throw hostileError; } }),
+  }).decodeResponse({ method: 'GET', url: '/items', bytes: Uint8Array.of(1) });
+  assert.equal(decoderError.outcome, 'error');
+  assert.equal(decoderError.message, 'MemoryPack decoding failed.');
+
+  const serializerError = createBundle(routes, {
+    WidgetDto: codecFor({}, { serialize: () => { throw hostileError; } }),
+  }).decodeResponse({ method: 'GET', url: '/items', bytes: Uint8Array.of(1) });
+  assert.equal(serializerError.outcome, 'decoded');
+  assert.deepEqual(serializerError.body.meta.warnings, [
+    'Re-encoding failed: Unknown serializer error.',
+  ]);
+});
+
+test('compares round-trip lengths only and warns when serialization is unavailable or fails', () => {
+  const routes = { routes: [{ method: 'GET', template: 'items', type: 'WidgetDto', shape: 'single' }] };
+  const mismatch = createBundle(routes, {
+    WidgetDto: codecFor({}, { serialize: () => Uint8Array.of(1) }),
+  }).decodeResponse({ method: 'GET', url: '/items', bytes: Uint8Array.of(1, 2, 3) });
+  assert.deepEqual(mismatch.body.meta.warnings, [
+    'Re-encoded length 1 differs from payload length 3; the payload may be truncated, padded or a different type.',
+  ]);
+
+  const noSerializer = createBundle(routes, { WidgetDto: codecFor({}, { serialize: false }) })
+    .decodeResponse({ method: 'GET', url: '/items', bytes: Uint8Array.of(1) });
+  assert.match(noSerializer.body.meta.warnings[0], /Re-encoding failed: Serializer is unavailable/);
+
+  const throwingSerializer = createBundle(routes, {
+    WidgetDto: codecFor({}, { serialize: () => { throw new Error('serialize error'); } }),
+  }).decodeResponse({ method: 'GET', url: '/items', bytes: Uint8Array.of(1) });
+  assert.match(throwingSerializer.body.meta.warnings[0], /Re-encoding failed: serialize error/);
+  assert.equal(throwingSerializer.outcome, 'decoded');
+});
+
+test('converts special values safely, including dangerous map keys and cycles', () => {
+  const circular = { value: undefined, score: Infinity, bytes: Uint8Array.of(1, 2) };
+  circular.self = circular;
+  const map = new Map([
+    ['__proto__', 'safe'],
+    [NaN, 'not-a-number'],
+    [{ key: true }, 'entry'],
+  ]);
+  const warnings = [];
+  const safe = toJsonSafe({
+    invalidDate: new Date(Number.NaN),
+    circular,
+    map,
+  }, warnings);
+  assert.equal(safe.invalidDate, null);
+  assert.equal(safe.circular.value, null);
+  assert.equal(safe.circular.score, 'Infinity');
+  assert.equal(safe.circular.bytes, 'AQI=');
+  assert.equal(safe.circular.self, null);
+  assert.equal(safe.map[0][0], '__proto__');
+  assert.equal(safe.map[1][0], 'NaN');
+  assert.equal(safe.map[2][0].key, true);
+  assert.ok(warnings.some((warning) => warning.includes('Invalid Date')));
+  assert.ok(warnings.some((warning) => warning.includes('Circular value')));
+
+  const simpleMap = toJsonSafe(new Map([['__proto__', 1], [4, 2]]), []);
+  assert.equal(Object.hasOwn(simpleMap, '__proto__'), true);
+  assert.equal(simpleMap.__proto__, 1);
+  assert.equal(simpleMap['4'], 2);
+});
+
+test('validates required shape-specific decoder methods at bundle creation', () => {
+  assert.throws(() => createBundle({
+    routes: [{ method: 'GET', template: 'items', type: 'WidgetDto', shape: 'array' }],
+  }, { WidgetDto: class WidgetDto { static deserialize() {} } }), /deserializeArray/);
+});

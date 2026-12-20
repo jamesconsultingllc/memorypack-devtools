@@ -1,5 +1,6 @@
 'use strict';
 
-// Pre-release placeholder. The decoder and build tooling are not published yet.
-// See https://github.com/jamesconsultingllc/memorypack-devtools
-module.exports = {};
+const runtime = require('./runtime');
+const routes = require('./routes');
+
+module.exports = { ...runtime, ...routes };
