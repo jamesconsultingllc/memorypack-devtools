@@ -118,18 +118,24 @@ function integerConstraintMatches(value, maximum, minimumMagnitude) {
   }
   if (start === end) return false;
 
-  let firstNonZero = end;
-  for (let index = start; index < end; index += 1) {
-    const digit = value.charCodeAt(index);
-    if (digit < 0x30 || digit > 0x39) return false;
-    if (digit !== 0x30 && firstNonZero === end) firstNonZero = index;
-  }
+  const firstNonZero = findFirstNonZeroDigit(value, start, end);
+  if (firstNonZero === -1) return false;
   if (firstNonZero === end) return true;
 
   const limit = negative ? minimumMagnitude : maximum;
   const significantLength = end - firstNonZero;
   return significantLength < limit.length ||
     (significantLength === limit.length && value.slice(firstNonZero, end) <= limit);
+}
+
+function findFirstNonZeroDigit(value, start, end) {
+  let firstNonZero = end;
+  for (let index = start; index < end; index += 1) {
+    const digit = value.charCodeAt(index);
+    if (digit < 0x30 || digit > 0x39) return -1;
+    if (digit !== 0x30 && firstNonZero === end) firstNonZero = index;
+  }
+  return firstNonZero;
 }
 
 function isNumberStyleWhitespace(code) {
@@ -192,23 +198,7 @@ function parseGuidXComponent(value, cursor, maxHexDigits) {
   if (!expectGuidCharacter(value, cursor, '0') ||
       !expectGuidCharacter(value, cursor, 'x')) return false;
 
-  let explicitZero = false;
-  let index = skipGuidWhitespace(value, cursor);
-  if (value[index] === '+') {
-    cursor.index += 1;
-    explicitZero = true;
-  }
-  index = skipGuidWhitespace(value, cursor);
-  if (value[index]?.toLowerCase() === '0') {
-    const prefixIndex = cursor.index;
-    cursor.index = index + 1;
-    if (expectGuidCharacter(value, cursor, 'x')) {
-      explicitZero = true;
-    } else {
-      cursor.index = prefixIndex;
-    }
-  }
-
+  const explicitZero = parseGuidXOptionalPrefix(value, cursor);
   let sawDigit = false;
   let significantDigits = 0;
   while (cursor.index < value.length) {
@@ -226,6 +216,26 @@ function parseGuidXComponent(value, cursor, maxHexDigits) {
     return (sawDigit || explicitZero) && (character === ',' || character === '}');
   }
   return false;
+}
+
+function parseGuidXOptionalPrefix(value, cursor) {
+  let explicitZero = false;
+  let index = skipGuidWhitespace(value, cursor);
+  if (value[index] === '+') {
+    cursor.index += 1;
+    explicitZero = true;
+  }
+  index = skipGuidWhitespace(value, cursor);
+  if (value[index]?.toLowerCase() === '0') {
+    const prefixIndex = cursor.index;
+    cursor.index = index + 1;
+    if (expectGuidCharacter(value, cursor, 'x')) {
+      explicitZero = true;
+    } else {
+      cursor.index = prefixIndex;
+    }
+  }
+  return explicitZero;
 }
 
 function guidXMatches(value) {
@@ -270,7 +280,9 @@ function segmentPatternsOverlap(left, right) {
   if (left.kind === 'literal') return constraintMatches(right.constraint, left.value);
   if (right.kind === 'literal') return constraintMatches(left.constraint, right.value);
   if (left.constraint === right.constraint) return true;
-  return OVERLAPPING_CONSTRAINTS.has([left.constraint, right.constraint].sort().join(':'));
+  return OVERLAPPING_CONSTRAINTS.has(
+    [left.constraint, right.constraint].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(':'),
+  );
 }
 
 function routePatternsOverlap(left, right) {
