@@ -147,11 +147,17 @@ jobs:
       - name: Stage packages
         env:
           DIST_TAG: ${{ inputs.dist_tag }}
+          NPM_CONFIG_LOGLEVEL: verbose  # shows the trusted-publishing (OIDC) exchange
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          failed=()
           for dir in packages/*/; do
-            (cd "$dir" && npm stage publish --tag "$DIST_TAG" --provenance)
+            (cd "$dir" && npm stage publish --tag "$DIST_TAG" --provenance) || failed+=("$dir")
           done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::Staging failed for: ${failed[*]}"
+            exit 1
+          fi
 
       - name: Next step
         run: echo "::notice::Staged ${{ steps.version.outputs.version }}. Approve each package on npmjs.com (or 'npm stage approve <id>') to publish."
@@ -205,11 +211,18 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Stage packages
+        env:
+          NPM_CONFIG_LOGLEVEL: verbose  # shows the trusted-publishing (OIDC) exchange
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          failed=()
           for dir in packages/*/; do
-            (cd "$dir" && npm stage publish --tag latest --provenance)
+            (cd "$dir" && npm stage publish --tag latest --provenance) || failed+=("$dir")
           done
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "::error::Staging failed for: ${failed[*]}"
+            exit 1
+          fi
 
       - name: Next step
         run: echo "::notice::Staged ${{ steps.version.outputs.version }}. Approve each package on npmjs.com (or 'npm stage approve <id>') to publish."
