@@ -40,6 +40,11 @@ on:
         type: choice
         options: [alpha, next]
         default: alpha
+      package:
+        description: 'Package to stage (all, or one package to retry after a partial failure)'
+        type: choice
+        options: [all, memorypack-devtools, insomnia-plugin-memorypack]
+        default: all
 
 # Cancel stale runs on branch pushes; never cancel a tag publish mid-flight.
 concurrency:
@@ -147,11 +152,16 @@ jobs:
       - name: Stage packages
         env:
           DIST_TAG: ${{ inputs.dist_tag }}
+          ONLY_PACKAGE: ${{ inputs.package }}
           NPM_CONFIG_LOGLEVEL: verbose  # shows the trusted-publishing (OIDC) exchange
         run: |
           set -uo pipefail
           failed=()
           for dir in packages/*/; do
+            if [ "$ONLY_PACKAGE" != "all" ] && [ "$dir" != "packages/$ONLY_PACKAGE/" ]; then
+              echo "Skipping $dir (package=$ONLY_PACKAGE)"
+              continue
+            fi
             (cd "$dir" && npm stage publish --tag "$DIST_TAG" --provenance) || failed+=("$dir")
           done
           if [ ${#failed[@]} -gt 0 ]; then
