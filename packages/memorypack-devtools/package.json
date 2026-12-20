@@ -1,6 +1,6 @@
 {
   "name": "memorypack-devtools",
-  "version": "0.0.1-alpha.0",
+  "version": "0.0.1-alpha.1",
   "description": "Unofficial developer tools for decoding MemoryPack HTTP responses into readable JSON. Not affiliated with Cysharp. Pre-release placeholder.",
   "keywords": [
     "memorypack",

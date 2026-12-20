@@ -1,6 +1,6 @@
 {
   "name": "insomnia-plugin-memorypack",
-  "version": "0.0.1-alpha.0",
+  "version": "0.0.1-alpha.1",
   "description": "Unofficial Insomnia plugin that shows MemoryPack responses as readable JSON. Not affiliated with Cysharp. Pre-release placeholder.",
   "keywords": [
     "insomnia",

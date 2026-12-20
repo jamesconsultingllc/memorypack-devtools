@@ -1,0 +1,215 @@
+name: CI
+
+# Single workflow file: npm trusted publishing is bound to this filename
+# (ci.yml) and to the `release` environment. Renaming either breaks publishing.
+#
+#   Push / PR / any branch               -> build-test only
+#   workflow_dispatch on develop         -> build-test + stage prerelease, dist-tag `alpha`
+#   workflow_dispatch on release/*       -> build-test + stage prerelease, dist-tag `next`
+#   Push tag v<MAJOR>.<MINOR>.<PATCH>    -> build-test + stage stable, dist-tag `latest`
+#                                           (tag must equal every package version AND be on master)
+#
+# Publishing uses `npm stage publish`: CI only stages a version, and it goes
+# public after a maintainer approves it on npmjs.com with 2FA. The trusted
+# publisher is configured to allow staging only.
+#
+# All packages under packages/ are released in lockstep with one version.
+
+on:
+  push:
+    branches: [develop, master, 'feature/**', 'release/**', 'hotfix/**']
+    tags: ['v*']
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - '!.claude/**'
+      - 'packages/*/README.md'
+  pull_request:
+    branches: [develop, master]
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - '!.claude/**'
+      - 'packages/*/README.md'
+  workflow_dispatch:
+    inputs:
+      dist_tag:
+        description: 'Prerelease dist-tag: alpha (from develop) or next (from release/*)'
+        type: choice
+        options: [alpha, next]
+        default: alpha
+
+# Cancel stale runs on branch pushes; never cancel a tag publish mid-flight.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  NODE_VERSION: '24'
+  # npm with `npm stage` and trusted publishing (OIDC) support.
+  NPM_VERSION: '11.21.3'
+  STABLE_BRANCH: master
+
+jobs:
+  # ─────────────────────────────────────────────────────────────────────────
+  # Always-on gating job.
+  # ─────────────────────────────────────────────────────────────────────────
+  build-test:
+    name: Build, Test, Pack
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Check lockstep versions
+        run: |
+          set -euo pipefail
+          versions=$(node -p "require('fs').readdirSync('packages').map(p => require('./packages/' + p + '/package.json').version).join('\n')" | sort -u)
+          if [ "$(printf '%s\n' "$versions" | wc -l)" -ne 1 ]; then
+            echo "::error::Packages must share one version. Found: $(echo $versions)"
+            exit 1
+          fi
+          echo "Version: $versions"
+
+      - name: Test
+        run: npm test --workspaces --if-present
+
+      - name: Smoke-load entry points
+        run: |
+          set -euo pipefail
+          for dir in packages/*/; do
+            node -e "const p=require('./${dir}package.json'); require('./${dir}' + (p.main || 'index.js')); console.log(p.name + ' loads')"
+          done
+
+      - name: Pack (dry run)
+        run: npm pack --dry-run --workspaces
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Prerelease — manual only. develop -> alpha, release/* -> next.
+  # ─────────────────────────────────────────────────────────────────────────
+  publish-prerelease:
+    name: Stage prerelease
+    needs: build-test
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write   # npm trusted publishing (OIDC) + provenance
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install npm ${{ env.NPM_VERSION }}
+        run: npm install --global "npm@${NPM_VERSION}"
+
+      - name: Validate branch, tag and version
+        id: version
+        env:
+          DIST_TAG: ${{ inputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          case "$DIST_TAG:$GITHUB_REF" in
+            alpha:refs/heads/develop) ;;
+            next:refs/heads/release/*) ;;
+            *)
+              echo "::error::dist-tag '$DIST_TAG' is not allowed from $GITHUB_REF. Use alpha from develop or next from release/*."
+              exit 1 ;;
+          esac
+          VERSION=$(node -p "require('./packages/memorypack-devtools/package.json').version")
+          if [[ "$VERSION" != *-* ]]; then
+            echo "::error::Prereleases need a prerelease version (e.g. 0.1.0-alpha.1). Got '$VERSION'."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Staging $VERSION with dist-tag $DIST_TAG"
+
+      - name: Stage packages
+        env:
+          DIST_TAG: ${{ inputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          for dir in packages/*/; do
+            (cd "$dir" && npm stage publish --tag "$DIST_TAG" --provenance)
+          done
+
+      - name: Next step
+        run: echo "::notice::Staged ${{ steps.version.outputs.version }}. Approve each package on npmjs.com (or 'npm stage approve <id>') to publish."
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Stable — v* tags only. Tag must equal the version and be on master.
+  # ─────────────────────────────────────────────────────────────────────────
+  publish-stable:
+    name: Stage stable
+    needs: build-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # needed for the reachable-from-master check
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install npm ${{ env.NPM_VERSION }}
+        run: npm install --global "npm@${NPM_VERSION}"
+
+      - name: Validate tag and version
+        id: version
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Stable tags must match v<MAJOR>.<MINOR>.<PATCH> exactly. Got: ${GITHUB_REF#refs/tags/}"
+            exit 1
+          fi
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          VERSION=$(node -p "require('./packages/memorypack-devtools/package.json').version")
+          if [ "$VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Tag v$TAG_VERSION does not match package version '$VERSION'."
+            exit 1
+          fi
+          git fetch origin "$STABLE_BRANCH"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$STABLE_BRANCH"; then
+            echo "::error::Tag points at $GITHUB_SHA, which is not on origin/$STABLE_BRANCH."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Stage packages
+        run: |
+          set -euo pipefail
+          for dir in packages/*/; do
+            (cd "$dir" && npm stage publish --tag latest --provenance)
+          done
+
+      - name: Next step
+        run: echo "::notice::Staged ${{ steps.version.outputs.version }}. Approve each package on npmjs.com (or 'npm stage approve <id>') to publish."
